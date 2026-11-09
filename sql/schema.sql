@@ -147,6 +147,18 @@ CREATE TABLE IF NOT EXISTS product_images (
     uploaded_at TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
+-- Extra Table: users (Application accounts with hashed passwords)
+
+CREATE TABLE IF NOT EXISTS users (
+    user_id        SERIAL PRIMARY KEY,
+    username       VARCHAR(50)  NOT NULL UNIQUE,
+    email          VARCHAR(120) NOT NULL UNIQUE,
+    password_hash  VARCHAR(255) NOT NULL,
+    role           VARCHAR(20)  NOT NULL DEFAULT 'staff'
+                   CHECK (role IN ('admin', 'staff', 'viewer')),
+    created_at     TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
 -- =========================================================
 -- Indexes for Foreign Keys & Common Query Patterns
 -- =========================================================
@@ -176,6 +188,7 @@ CREATE INDEX IF NOT EXISTS idx_audit_logs_table_name   ON audit_logs (table_name
 CREATE INDEX IF NOT EXISTS idx_audit_logs_changed_at   ON audit_logs (changed_at);
 
 CREATE INDEX IF NOT EXISTS idx_product_images_product_id ON product_images (product_id);
+CREATE INDEX IF NOT EXISTS idx_users_username            ON users (username);
 
 -- =========================================================
 -- Analytical SQL Views (Pre-aggregated to prevent join fan-out)
