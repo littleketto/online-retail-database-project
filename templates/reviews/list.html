@@ -70,10 +70,35 @@
 
 {% if reviews %}
 <div class="card card-shadow">
+    <form id="bulkReviewForm" method="post" action="{{ url_for('reviews.bulk_review_approval') }}"
+          class="card-header bg-body-tertiary d-flex flex-wrap align-items-center justify-content-between gap-2 py-2">
+        {% if search %}<input type="hidden" name="q" value="{{ search }}">{% endif %}
+        {% if rating %}<input type="hidden" name="rating" value="{{ rating }}">{% endif %}
+        {% if approval %}<input type="hidden" name="approval" value="{{ approval }}">{% endif %}
+        {% if product_id %}<input type="hidden" name="product_id" value="{{ product_id }}">{% endif %}
+        {% if page > 1 %}<input type="hidden" name="page" value="{{ page }}">{% endif %}
+        <div class="small text-muted">
+            <span id="bulkSelectedCount" class="fw-semibold">0</span> selected
+        </div>
+        <div class="d-flex gap-2">
+            <button type="submit" name="action" value="approve"
+                    class="btn btn-sm btn-success" data-bulk-btn disabled>
+                <i class="bi bi-check2-all me-1"></i>Approve Selected
+            </button>
+            <button type="submit" name="action" value="hide"
+                    class="btn btn-sm btn-outline-secondary" data-bulk-btn disabled>
+                <i class="bi bi-eye-slash me-1"></i>Hide Selected
+            </button>
+        </div>
+    </form>
     <div class="table-responsive">
         <table class="table table-modern table-hover mb-0">
             <thead>
                 <tr>
+                    <th style="width: 2.25rem;">
+                        <input class="form-check-input" type="checkbox" id="selectAllReviews"
+                               aria-label="Select all reviews on this page">
+                    </th>
                     <th>Rating</th>
                     <th>Product</th>
                     <th>Customer</th>
@@ -86,6 +111,11 @@
             <tbody>
                 {% for review in reviews %}
                 <tr>
+                    <td>
+                        <input class="form-check-input review-select-checkbox" type="checkbox"
+                               form="bulkReviewForm" name="review_ids" value="{{ review.review_id }}"
+                               aria-label="Select review #{{ review.review_id }}">
+                    </td>
                     <td class="text-nowrap">
                         <span class="badge rounded-pill text-bg-light border me-1">
                             <span class="rating-stars" aria-label="{{ review.rating }} out of 5 stars">
@@ -186,4 +216,44 @@
 </div>
 {% endif %}
 {% include "partials/_delete_modal.html" %}
+{% endblock %}
+
+{% block extra_scripts %}
+<script>
+    (function () {
+        var selectAll = document.getElementById("selectAllReviews");
+        var checkboxes = Array.prototype.slice.call(document.querySelectorAll(".review-select-checkbox"));
+        var countEl = document.getElementById("bulkSelectedCount");
+        var actionButtons = Array.prototype.slice.call(document.querySelectorAll("[data-bulk-btn]"));
+
+        if (!selectAll || !checkboxes.length) {
+            return;
+        }
+
+        function updateBulkState() {
+            var checked = checkboxes.filter(function (cb) { return cb.checked; }).length;
+            if (countEl) {
+                countEl.textContent = String(checked);
+            }
+            actionButtons.forEach(function (btn) {
+                btn.disabled = checked === 0;
+            });
+            selectAll.checked = checked === checkboxes.length;
+            selectAll.indeterminate = checked > 0 && checked < checkboxes.length;
+        }
+
+        selectAll.addEventListener("change", function () {
+            checkboxes.forEach(function (cb) {
+                cb.checked = selectAll.checked;
+            });
+            updateBulkState();
+        });
+
+        checkboxes.forEach(function (cb) {
+            cb.addEventListener("change", updateBulkState);
+        });
+
+        updateBulkState();
+    })();
+</script>
 {% endblock %}

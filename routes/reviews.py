@@ -114,6 +114,10 @@ SET_REVIEW_APPROVAL_SQL = (
     "UPDATE reviews SET is_approved = %s WHERE review_id = %s"
 )
 
+BULK_SET_REVIEW_APPROVAL_SQL = (
+    "UPDATE reviews SET is_approved = %s WHERE review_id = ANY(%s)"
+)
+
 DELETE_REVIEW_SQL = "DELETE FROM reviews WHERE review_id = %s"
 
 
@@ -379,6 +383,20 @@ def edit_review(review_id: int):
     )
 
 
+def _redirect_to_list_from_form():
+    """Redirect back to the reviews list while preserving active filter parameters."""
+    return redirect(
+        url_for(
+            "reviews.list_reviews",
+            q=request.form.get("q") or None,
+            rating=request.form.get("rating") or None,
+            approval=request.form.get("approval") or None,
+            product_id=request.form.get("product_id") or None,
+            page=request.form.get("page") or None,
+        )
+    )
+
+
 @reviews_bp.route("/<int:review_id>/approval", methods=["POST"])
 def toggle_review_approval(review_id: int):
     """Toggle a review's is_approved flag from the inline checkbox control."""
@@ -391,17 +409,35 @@ def toggle_review_approval(review_id: int):
     execute_query(SET_REVIEW_APPROVAL_SQL, (new_approved, review_id))
     state_label = "approved" if new_approved else "hidden"
     flash(f"Review #{review_id} marked as {state_label}.", "success")
+    return _redirect_to_list_from_form()
 
-    return redirect(
-        url_for(
-            "reviews.list_reviews",
-            q=request.form.get("q") or None,
-            rating=request.form.get("rating") or None,
-            approval=request.form.get("approval") or None,
-            product_id=request.form.get("product_id") or None,
-            page=request.form.get("page") or None,
-        )
-    )
+
+@reviews_bp.route("/bulk-approval", methods=["POST"])
+def bulk_review_approval():
+    """Approve or hide multiple selected reviews in a single SQL UPDATE."""
+    action = (request.form.get("action") or "").strip().lower()
+    if action not in ("approve", "hide"):
+        flash("Select a valid bulk action.", "warning")
+        return _redirect_to_list_from_form()
+
+    review_ids = []
+    seen = set()
+    for raw_id in request.form.getlist("review_ids"):
+        parsed = _parse_optional_int(raw_id)
+        if parsed is not None and parsed not in seen:
+            seen.add(parsed)
+            review_ids.append(parsed)
+
+    if not review_ids:
+        flash("Select at least one review first.", "warning")
+        return _redirect_to_list_from_form()
+
+    new_approved = action == "approve"
+    updated = execute_query(BULK_SET_REVIEW_APPROVAL_SQL, (new_approved, review_ids))
+    state_label = "approved" if new_approved else "hidden"
+    noun = "review" if updated == 1 else "reviews"
+    flash(f"{updated} {noun} marked as {state_label}.", "success")
+    return _redirect_to_list_from_form()
 
 
 @reviews_bp.route("/<int:review_id>/delete", methods=["POST"])
