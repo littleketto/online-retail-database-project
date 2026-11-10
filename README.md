@@ -53,20 +53,29 @@ git clone https://github.com/littleketto/online-retail-database-project.git
 cd online-retail-database-project
 ```
 
-### 2. Start PostgreSQL Container
+### 2. Configure Environment Variables
 ```bash
-docker compose up -d
+cp .env.example .env
+python -c "import secrets; print(secrets.token_hex(32))"
+```
+Paste the generated value into `.env` as `FLASK_SECRET_KEY`. The application and `docker compose` refuse to start without it.
+
+### 3. Start PostgreSQL Container
+```bash
+docker compose up -d postgres pgadmin
 ```
 
-### 3. Install Python Dependencies
+### 4. Install Python Dependencies
 ```bash
 python -m pip install -r requirements.txt
 ```
 
-### 4. Run the Application
+### 5. Run the Application
 ```bash
 python app.py
 ```
+Alternatively, skip steps 4-5 and run the app in Docker with `docker compose up -d retail_web`.
+
 Open your browser and navigate to `http://localhost:5000`.
 
 ---

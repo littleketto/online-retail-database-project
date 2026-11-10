@@ -8,12 +8,17 @@ Usage:
 import ast
 import os
 import re
+import secrets
+import subprocess
 import sys
 from pathlib import Path
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
+
+# config.py refuses to load without a key; use a throwaway one for this run.
+os.environ["FLASK_SECRET_KEY"] = secrets.token_hex(32)
 
 from app import create_app
 
@@ -62,6 +67,23 @@ def check_blueprints_and_routes(app) -> list:
         if "POST" not in methods:
             errors.append(f"Entity '{entity}' is missing POST routes for mutations.")
 
+    return errors
+
+
+def check_secret_key_required() -> list:
+    """Verify the app refuses to start when FLASK_SECRET_KEY is empty or blank."""
+    errors = []
+    for value in ("", "   "):
+        # An existing (even empty) variable is not overridden by load_dotenv().
+        result = subprocess.run(
+            [sys.executable, "-c", "import app"],
+            cwd=ROOT_DIR,
+            env={**os.environ, "FLASK_SECRET_KEY": value},
+            capture_output=True,
+            text=True,
+        )
+        if result.returncode == 0 or "RuntimeError: FLASK_SECRET_KEY" not in result.stderr:
+            errors.append(f"App did not reject FLASK_SECRET_KEY={value!r}")
     return errors
 
 
@@ -203,22 +225,27 @@ def main() -> int:
 
     all_errors = []
 
-    print("[1/4] Checking blueprint and CRUD route registration...")
+    print("[1/5] Checking blueprint and CRUD route registration...")
     bp_errors = check_blueprints_and_routes(app)
     all_errors.extend(bp_errors)
     print("  PASS" if not bp_errors else f"  FAIL ({len(bp_errors)} issue(s))")
 
-    print("[2/4] Checking /health, /login, and /logout session flow...")
+    print("[2/5] Checking /health, /login, and /logout session flow...")
     auth_errors = check_auth_and_health(app)
     all_errors.extend(auth_errors)
     print("  PASS" if not auth_errors else f"  FAIL ({len(auth_errors)} issue(s))")
 
-    print("[3/4] Running static SQL injection safety checks...")
+    print("[3/5] Running static SQL injection safety checks...")
     sql_errors = check_sql_safety()
     all_errors.extend(sql_errors)
     print("  PASS" if not sql_errors else f"  FAIL ({len(sql_errors)} issue(s))")
 
-    print("[4/4] Checking live database endpoints (if PostgreSQL is running)...")
+    print("[4/5] Checking that FLASK_SECRET_KEY is mandatory...")
+    key_errors = check_secret_key_required()
+    all_errors.extend(key_errors)
+    print("  PASS" if not key_errors else f"  FAIL ({len(key_errors)} issue(s))")
+
+    print("[5/5] Checking live database endpoints (if PostgreSQL is running)...")
     live_errors, live_msg = check_live_db_endpoints(app)
     all_errors.extend(live_errors)
     print(f"  {live_msg}")

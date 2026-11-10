@@ -7,10 +7,26 @@ load_dotenv()
 BASE_DIR = os.path.abspath(os.path.dirname(__file__))
 
 
+def _require_secret_key() -> str:
+    """Return FLASK_SECRET_KEY, refusing to start without one.
+
+    There is deliberately no fallback: anyone who knows the key can forge an
+    admin session cookie.
+    """
+    secret_key = os.getenv("FLASK_SECRET_KEY", "").strip()
+    if not secret_key:
+        raise RuntimeError(
+            "FLASK_SECRET_KEY is not set. Generate one with "
+            "`python -c \"import secrets; print(secrets.token_hex(32))\"` "
+            "and add it to .env (see .env.example)."
+        )
+    return secret_key
+
+
 class Config:
     """Application and PostgreSQL database configuration."""
 
-    SECRET_KEY = os.getenv("FLASK_SECRET_KEY", "dev-retail-secret-key")
+    SECRET_KEY = _require_secret_key()
     DEBUG = os.getenv("FLASK_DEBUG", "True").lower() in ("true", "1", "yes")
 
     # Admin Authentication Settings
