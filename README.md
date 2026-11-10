@@ -70,11 +70,19 @@ docker compose up -d postgres pgadmin
 python -m pip install -r requirements.txt
 ```
 
-### 5. Run the Application
+### 5. Create the Tables and the First Admin
+There is no default account. Set `ADMIN_USERNAME` and `ADMIN_PASSWORD` (at least 12 characters) in `.env`, then run:
+```bash
+docker compose exec -T postgres psql -U postgres -d retail_db < sql/schema.sql
+python -m flask --app app create-admin
+```
+The command refuses to run once any admin exists. Clear `ADMIN_PASSWORD` from `.env` afterwards; logins only check the `users` table. Further accounts register as `viewer` and can be promoted by an admin on the user management page.
+
+### 6. Run the Application
 ```bash
 python app.py
 ```
-Alternatively, skip steps 4-5 and run the app in Docker with `docker compose up -d retail_web`.
+Alternatively, skip step 4 and run the app in Docker with `docker compose up -d retail_web`; in that case, create the admin with `docker compose exec retail_web python -m flask --app app create-admin`.
 
 Open your browser and navigate to `http://localhost:5000`.
 

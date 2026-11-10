@@ -12,6 +12,9 @@ import secrets
 import subprocess
 import sys
 from pathlib import Path
+from unittest.mock import patch
+
+import psycopg2
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 if str(ROOT_DIR) not in sys.path:
@@ -21,6 +24,7 @@ if str(ROOT_DIR) not in sys.path:
 os.environ["FLASK_SECRET_KEY"] = secrets.token_hex(32)
 
 from app import create_app
+from routes import auth
 
 MAIN_ENTITIES = (
     "customers",
@@ -87,10 +91,99 @@ def check_secret_key_required() -> list:
     return errors
 
 
+class FakeUsersTable:
+    """In-memory stand-in for the users table, so auth checks never touch a real database."""
+
+    def __init__(self):
+        self.rows = []
+
+    def fetch_one(self, query, params=None):
+        if query == auth.COUNT_ADMINS_SQL:
+            return {"total": sum(row["role"] == "admin" for row in self.rows)}
+        if query == auth.GET_USER_BY_USERNAME_SQL:
+            name = params[0].lower()
+            return next((row for row in self.rows if row["username"].lower() == name), None)
+        raise AssertionError(f"Unexpected query: {query}")
+
+    def execute_query(self, query, params=None, returning=False):
+        if query != auth.INSERT_USER_SQL:
+            raise AssertionError(f"Unexpected query: {query}")
+        row = {"user_id": len(self.rows) + 1, **params}
+        self.rows.append(row)
+        return row
+
+    def patched(self):
+        return patch.multiple(auth, fetch_one=self.fetch_one, execute_query=self.execute_query)
+
+
+def check_admin_bootstrap(app) -> list:
+    """Verify admins come only from create-admin and login never creates or recreates one."""
+    errors = []
+    users = FakeUsersTable()
+    username = "first_admin"
+    password = secrets.token_urlsafe(16)
+
+    def create_admin(name, secret):
+        return app.test_cli_runner().invoke(
+            args=["create-admin"], env={"ADMIN_USERNAME": name, "ADMIN_PASSWORD": secret}
+        )
+
+    def login_status(name, secret):
+        resp = app.test_client().post("/login", data={"username": name, "password": secret})
+        return resp.status_code
+
+    # Login must ignore these variables even while they are set.
+    login_env = patch.dict(os.environ, {"ADMIN_USERNAME": username, "ADMIN_PASSWORD": password})
+    with users.patched(), login_env:
+        for name, secret in (("admin", "admin123"), (username, password)):
+            if login_status(name, secret) != 401 or users.rows:
+                errors.append(f"Login as '{name}' was not rejected with an empty users table.")
+
+        for name, secret in (("", password), (username, ""), (username, "admin123")):
+            if create_admin(name, secret).exit_code == 0 or users.rows:
+                errors.append("create-admin accepted a missing username or missing/short password.")
+
+        users.rows.append({"user_id": 1, "username": username, "role": "viewer"})
+        if create_admin(username, password).exit_code == 0 or users.rows[0]["role"] != "viewer":
+            errors.append("create-admin took over an existing non-admin account.")
+        users.rows.clear()
+
+        result = create_admin(username, password)
+        if result.exit_code != 0 or [row["role"] for row in users.rows] != ["admin"]:
+            errors.append(f"create-admin did not create the admin: {result.output}")
+        elif password in result.output or users.rows[0]["password_hash"] == password:
+            errors.append("create-admin exposed the plaintext password.")
+        if login_status(username, password) not in (302, 303):
+            errors.append("The admin made by create-admin could not log in.")
+
+        if create_admin("second_admin", password).exit_code == 0 or len(users.rows) != 1:
+            errors.append("create-admin ran again although an admin already exists.")
+
+        users.rows.clear()
+        if login_status(username, password) != 401 or users.rows:
+            errors.append("A deleted admin was able to log in or was recreated.")
+
+    with patch.object(auth, "fetch_one", side_effect=psycopg2.OperationalError("down")):
+        if login_status("admin", "admin123") != 503:
+            errors.append("Login did not fail with 503 while the database is unreachable.")
+
+    return errors
+
+
 def check_auth_and_health(app) -> list:
     """Verify /health, /login, and /logout work without requiring a live DB."""
     errors = []
     client = app.test_client()
+    password = secrets.token_urlsafe(16)
+    users = FakeUsersTable()
+    users.rows.append(
+        {
+            "user_id": 1,
+            "username": "admin",
+            "password_hash": auth.generate_password_hash(password),
+            "role": "admin",
+        }
+    )
 
     resp = client.get("/health")
     if resp.status_code != 200 or resp.get_json() != {"status": "ok"}:
@@ -100,22 +193,20 @@ def check_auth_and_health(app) -> list:
     if resp.status_code != 200:
         errors.append(f"GET /login failed: status={resp.status_code}")
 
-    resp = client.post(
-        "/login",
-        data={"username": "admin", "password": "wrong-password"},
-        follow_redirects=False,
-    )
-    if resp.status_code != 401:
-        errors.append(f"Invalid login expected 401, got {resp.status_code}")
+    with users.patched():
+        resp = client.post(
+            "/login",
+            data={"username": "admin", "password": "wrong-password"},
+            follow_redirects=False,
+        )
+        if resp.status_code != 401:
+            errors.append(f"Invalid login expected 401, got {resp.status_code}")
 
-    resp = client.post(
-        "/login",
-        data={
-            "username": app.config["ADMIN_USERNAME"],
-            "password": app.config["ADMIN_PASSWORD"],
-        },
-        follow_redirects=False,
-    )
+        resp = client.post(
+            "/login",
+            data={"username": "admin", "password": password},
+            follow_redirects=False,
+        )
     if resp.status_code not in (302, 303):
         errors.append(f"Valid login expected redirect, got {resp.status_code}")
 
@@ -225,27 +316,32 @@ def main() -> int:
 
     all_errors = []
 
-    print("[1/5] Checking blueprint and CRUD route registration...")
+    print("[1/6] Checking blueprint and CRUD route registration...")
     bp_errors = check_blueprints_and_routes(app)
     all_errors.extend(bp_errors)
     print("  PASS" if not bp_errors else f"  FAIL ({len(bp_errors)} issue(s))")
 
-    print("[2/5] Checking /health, /login, and /logout session flow...")
+    print("[2/6]Checking /health, /login, and /logout session flow...")
     auth_errors = check_auth_and_health(app)
     all_errors.extend(auth_errors)
     print("  PASS" if not auth_errors else f"  FAIL ({len(auth_errors)} issue(s))")
 
-    print("[3/5] Running static SQL injection safety checks...")
+    print("[3/6]Running static SQL injection safety checks...")
     sql_errors = check_sql_safety()
     all_errors.extend(sql_errors)
     print("  PASS" if not sql_errors else f"  FAIL ({len(sql_errors)} issue(s))")
 
-    print("[4/5] Checking that FLASK_SECRET_KEY is mandatory...")
+    print("[4/6]Checking that FLASK_SECRET_KEY is mandatory...")
     key_errors = check_secret_key_required()
     all_errors.extend(key_errors)
     print("  PASS" if not key_errors else f"  FAIL ({len(key_errors)} issue(s))")
 
-    print("[5/5] Checking live database endpoints (if PostgreSQL is running)...")
+    print("[5/6] Checking first-admin bootstrap and absence of default credentials...")
+    bootstrap_errors = check_admin_bootstrap(app)
+    all_errors.extend(bootstrap_errors)
+    print("  PASS" if not bootstrap_errors else f"  FAIL ({len(bootstrap_errors)} issue(s))")
+
+    print("[6/6]Checking live database endpoints (if PostgreSQL is running)...")
     live_errors, live_msg = check_live_db_endpoints(app)
     all_errors.extend(live_errors)
     print(f"  {live_msg}")

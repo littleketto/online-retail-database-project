@@ -1,11 +1,11 @@
 from functools import wraps
-import hmac
+import os
 import re
 from urllib.parse import urlparse
 
+import click
 from flask import (
     Blueprint,
-    current_app,
     flash,
     redirect,
     render_template,
@@ -19,11 +19,13 @@ from werkzeug.security import check_password_hash, generate_password_hash
 
 from db import execute_query, fetch_all, fetch_one
 
-auth_bp = Blueprint("auth", __name__)
+# cli_group=None exposes the command as `flask create-admin`, not `flask auth create-admin`.
+auth_bp = Blueprint("auth", __name__, cli_group=None)
 
 USERNAME_RE = re.compile(r"^[A-Za-z0-9_.-]{3,50}$")
 EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 MIN_PASSWORD_LEN = 6
+MIN_ADMIN_PASSWORD_LEN = 12
 VALID_ROLES = ("admin", "staff", "viewer")
 # The only endpoints reachable without a session; everything else is denied by default.
 PUBLIC_ENDPOINTS = {"static", "health", "auth.login", "auth.logout", "auth.register"}
@@ -75,34 +77,64 @@ def _is_safe_redirect_url(target: str) -> bool:
     return not parsed.scheme and not parsed.netloc and target.startswith("/")
 
 
-def _set_user_session(username: str, user_id: int = None, role: str = "admin") -> None:
+def _set_user_session(username: str, user_id: int, role: str) -> None:
     """Store authenticated user details in Flask session."""
     session.clear()
     session["admin_logged_in"] = True
     session["admin_username"] = username
     session["user_role"] = role
-    if user_id is not None:
-        session["user_id"] = user_id
+    session["user_id"] = user_id
 
 
-def _ensure_default_admin_user(username: str, password: str):
-    """Ensure the default configured admin exists in users table when DB is reachable."""
+@auth_bp.cli.command("create-admin")
+def create_admin():
+    """Create the first admin from ADMIN_USERNAME and ADMIN_PASSWORD.
+
+    Refuses to run once any admin exists, and never changes an existing account.
+    """
+    username = os.getenv("ADMIN_USERNAME", "").strip()
+    password = os.getenv("ADMIN_PASSWORD", "")
+
+    if not username or not password:
+        raise click.ClickException("Set ADMIN_USERNAME and ADMIN_PASSWORD (see .env.example).")
+    if not USERNAME_RE.match(username):
+        raise click.ClickException(
+            "ADMIN_USERNAME must be 3-50 characters (letters, digits, _, ., -)."
+        )
+    if len(password) < MIN_ADMIN_PASSWORD_LEN:
+        raise click.ClickException(
+            f"ADMIN_PASSWORD must be at least {MIN_ADMIN_PASSWORD_LEN} characters."
+        )
+
     try:
-        existing = fetch_one(GET_USER_BY_USERNAME_SQL, (username,))
-        if existing is not None:
-            return existing
-        return execute_query(
+        if fetch_one(COUNT_ADMINS_SQL)["total"] > 0:
+            raise click.ClickException("An admin account already exists; nothing was changed.")
+        if fetch_one(GET_USER_BY_USERNAME_SQL, (username,)) is not None:
+            raise click.ClickException(
+                f"User '{username}' already exists without the admin role; "
+                "choose a different ADMIN_USERNAME."
+            )
+        created = execute_query(
             INSERT_USER_SQL,
             {
                 "username": username,
-                "email": f"{username}@retail.local",
+                "email": f"{username.lower()}@retail.local",
                 "password_hash": generate_password_hash(password),
                 "role": "admin",
             },
             returning=True,
         )
-    except (errors.UndefinedTable, errors.UniqueViolation, psycopg2.OperationalError):
-        return None
+    except errors.UniqueViolation:
+        raise click.ClickException(
+            "That username or its @retail.local email is already registered; "
+            "choose a different ADMIN_USERNAME."
+        )
+    except errors.UndefinedTable:
+        raise click.ClickException("Database tables are missing; apply sql/schema.sql first.")
+    except psycopg2.OperationalError as exc:
+        raise click.ClickException(f"Cannot reach PostgreSQL: {exc}")
+
+    click.echo(f"Admin '{created['username']}' created. Remove ADMIN_PASSWORD from .env now.")
 
 
 def login_required(view_func):
@@ -207,7 +239,7 @@ def enforce_rbac():
 
 @auth_bp.route("/login", methods=["GET", "POST"])
 def login():
-    """Render the login form and authenticate against PostgreSQL users or fallback admin config."""
+    """Render the login form and authenticate against the PostgreSQL users table."""
     if session.get("admin_logged_in"):
         return redirect("/")
 
@@ -217,42 +249,19 @@ def login():
         username = (request.form.get("username") or "").strip()
         password = request.form.get("password") or ""
 
-        # 1. Try PostgreSQL users table (salted password hash)
-        db_user = None
-        db_available = True
         try:
             db_user = fetch_one(GET_USER_BY_USERNAME_SQL, (username,))
         except (errors.UndefinedTable, psycopg2.OperationalError):
-            db_available = False
+            flash("Login is unavailable because the user database cannot be reached.", "danger")
+            return render_template("auth/login.html", username=username, next_url=next_url), 503
 
-        if db_user is not None:
-            if check_password_hash(db_user["password_hash"], password):
-                _set_user_session(
-                    db_user["username"],
-                    user_id=db_user["user_id"],
-                    role=db_user["role"],
-                )
-                flash(f"Welcome back, {db_user['username']}.", "success")
-                if _is_safe_redirect_url(next_url):
-                    return redirect(next_url)
-                return redirect("/")
-            flash("Invalid username or password.", "danger")
-            return render_template("auth/login.html", username=username, next_url=next_url), 401
-
-        # 2. Fallback to configured default administrator account
-        expected_user = current_app.config.get("ADMIN_USERNAME", "admin")
-        expected_pass = current_app.config.get("ADMIN_PASSWORD", "admin123")
-        user_ok = hmac.compare_digest(username, expected_user)
-        pass_ok = hmac.compare_digest(password, expected_pass)
-
-        if user_ok and pass_ok:
-            seeded = _ensure_default_admin_user(expected_user, expected_pass) if db_available else None
+        if db_user is not None and check_password_hash(db_user["password_hash"], password):
             _set_user_session(
-                username,
-                user_id=seeded["user_id"] if seeded else None,
-                role=seeded["role"] if seeded else "admin",
+                db_user["username"],
+                user_id=db_user["user_id"],
+                role=db_user["role"],
             )
-            flash(f"Welcome back, {username}.", "success")
+            flash(f"Welcome back, {db_user['username']}.", "success")
             if _is_safe_redirect_url(next_url):
                 return redirect(next_url)
             return redirect("/")
