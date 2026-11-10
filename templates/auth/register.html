@@ -1,0 +1,67 @@
+{% extends "base.html" %}
+
+{% block title %}Register{% endblock %}
+
+{% block content %}
+<div class="row justify-content-center py-4">
+    <div class="col-md-6 col-lg-5">
+        <div class="card shadow-sm border-0">
+            <div class="card-body p-4">
+                <div class="text-center mb-4">
+                    <div class="display-6 text-primary mb-2">
+                        <i class="bi bi-person-plus"></i>
+                    </div>
+                    <h1 class="h4 fw-semibold mb-1">Create Account</h1>
+                    <p class="text-muted small mb-0">Register a staff account for Online Retail II</p>
+                </div>
+
+                <form method="post" action="{{ url_for('auth.register') }}" class="needs-validation" novalidate>
+                    <div class="mb-3">
+                        <label for="username" class="form-label">Username <span class="text-danger">*</span></label>
+                        <input type="text" id="username" name="username" minlength="3" maxlength="50" required
+                               value="{{ form_data.get('username') or '' }}"
+                               autocomplete="username"
+                               class="form-control{% if errors.get('username') %} is-invalid{% endif %}">
+                        <div class="invalid-feedback">{{ errors.get("username") or "Enter a valid username (3-50 chars)." }}</div>
+                    </div>
+
+                    <div class="mb-3">
+                        <label for="email" class="form-label">Email <span class="text-danger">*</span></label>
+                        <input type="email" id="email" name="email" maxlength="120" required
+                               value="{{ form_data.get('email') or '' }}"
+                               autocomplete="email"
+                               class="form-control{% if errors.get('email') %} is-invalid{% endif %}">
+                        <div class="invalid-feedback">{{ errors.get("email") or "Enter a valid email address." }}</div>
+                    </div>
+
+                    <div class="mb-3">
+                        <label for="password" class="form-label">Password <span class="text-danger">*</span></label>
+                        <input type="password" id="password" name="password" minlength="6" required
+                               autocomplete="new-password"
+                               class="form-control{% if errors.get('password') %} is-invalid{% endif %}">
+                        <div class="form-text">Minimum 6 characters. Stored securely as a salted hash.</div>
+                        <div class="invalid-feedback">{{ errors.get("password") or "Password must be at least 6 characters." }}</div>
+                    </div>
+
+                    <div class="mb-4">
+                        <label for="confirm_password" class="form-label">Confirm Password <span class="text-danger">*</span></label>
+                        <input type="password" id="confirm_password" name="confirm_password" minlength="6" required
+                               autocomplete="new-password"
+                               class="form-control{% if errors.get('confirm_password') %} is-invalid{% endif %}">
+                        <div class="invalid-feedback">{{ errors.get("confirm_password") or "Please confirm your password." }}</div>
+                    </div>
+
+                    <button type="submit" class="btn btn-primary w-100">
+                        <i class="bi bi-check-lg me-1"></i>Register
+                    </button>
+                </form>
+
+                <div class="text-center mt-3 pt-3 border-top small">
+                    <span class="text-muted">Already have an account?</span>
+                    <a href="{{ url_for('auth.login') }}" class="text-decoration-none fw-semibold ms-1">Sign In</a>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+{% endblock %}

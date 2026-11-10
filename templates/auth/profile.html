@@ -1,0 +1,76 @@
+{% extends "base.html" %}
+
+{% block title %}Account Profile{% endblock %}
+
+{% block content %}
+<div class="row g-4 justify-content-center">
+    <div class="col-lg-5">
+        <div class="card card-shadow h-100">
+            <div class="card-header bg-white">
+                <h1 class="h5 mb-0"><i class="bi bi-person-circle me-2 text-primary"></i>Account Profile</h1>
+            </div>
+            <div class="card-body">
+                <dl class="row mb-0">
+                    <dt class="col-4 text-muted">Username</dt>
+                    <dd class="col-8 fw-semibold">{{ user.username if user else session.get("admin_username", "admin") }}</dd>
+
+                    <dt class="col-4 text-muted">Email</dt>
+                    <dd class="col-8">{{ user.email if user else "—" }}</dd>
+
+                    <dt class="col-4 text-muted">Role</dt>
+                    <dd class="col-8">
+                        <span class="badge text-bg-primary text-uppercase">
+                            {{ user.role if user else session.get("user_role", "admin") }}
+                        </span>
+                    </dd>
+
+                    <dt class="col-4 text-muted">Created</dt>
+                    <dd class="col-8 mb-0">
+                        {{ user.created_at.strftime("%d %b %Y %H:%M") if user and user.created_at else "—" }}
+                    </dd>
+                </dl>
+            </div>
+        </div>
+    </div>
+
+    <div class="col-lg-6">
+        <div class="card card-shadow">
+            <div class="card-header bg-white">
+                <h2 class="h5 mb-0"><i class="bi bi-key me-2 text-primary"></i>Change Password</h2>
+            </div>
+            <div class="card-body">
+                <form method="post" action="{{ url_for('auth.profile') }}" class="needs-validation" novalidate>
+                    <div class="mb-3">
+                        <label for="current_password" class="form-label">Current Password <span class="text-danger">*</span></label>
+                        <input type="password" id="current_password" name="current_password" required
+                               autocomplete="current-password"
+                               class="form-control{% if errors.get('current_password') %} is-invalid{% endif %}">
+                        <div class="invalid-feedback">{{ errors.get("current_password") or "Enter your current password." }}</div>
+                    </div>
+
+                    <div class="mb-3">
+                        <label for="new_password" class="form-label">New Password <span class="text-danger">*</span></label>
+                        <input type="password" id="new_password" name="new_password" minlength="6" required
+                               autocomplete="new-password"
+                               class="form-control{% if errors.get('new_password') %} is-invalid{% endif %}">
+                        <div class="form-text">Minimum 6 characters.</div>
+                        <div class="invalid-feedback">{{ errors.get("new_password") or "New password must be at least 6 characters." }}</div>
+                    </div>
+
+                    <div class="mb-4">
+                        <label for="confirm_password" class="form-label">Confirm New Password <span class="text-danger">*</span></label>
+                        <input type="password" id="confirm_password" name="confirm_password" minlength="6" required
+                               autocomplete="new-password"
+                               class="form-control{% if errors.get('confirm_password') %} is-invalid{% endif %}">
+                        <div class="invalid-feedback">{{ errors.get("confirm_password") or "Please confirm your new password." }}</div>
+                    </div>
+
+                    <button type="submit" class="btn btn-primary">
+                        <i class="bi bi-check-lg me-1"></i>Update Password
+                    </button>
+                </form>
+            </div>
+        </div>
+    </div>
+</div>
+{% endblock %}

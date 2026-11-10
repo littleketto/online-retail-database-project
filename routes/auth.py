@@ -1,5 +1,6 @@
 from functools import wraps
 import hmac
+import re
 from urllib.parse import urlparse
 
 from flask import (
@@ -12,8 +13,42 @@ from flask import (
     session,
     url_for,
 )
+import psycopg2
+from psycopg2 import errors
+from werkzeug.security import check_password_hash, generate_password_hash
+
+from db import execute_query, fetch_one
 
 auth_bp = Blueprint("auth", __name__)
+
+USERNAME_RE = re.compile(r"^[A-Za-z0-9_.-]{3,50}$")
+EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+MIN_PASSWORD_LEN = 6
+
+
+# ---------------------------------------------------------------------------
+# Raw SQL queries for users table
+# ---------------------------------------------------------------------------
+
+GET_USER_BY_USERNAME_SQL = (
+    "SELECT user_id, username, email, password_hash, role, created_at "
+    "FROM users WHERE LOWER(username) = LOWER(%s)"
+)
+
+GET_USER_BY_ID_SQL = (
+    "SELECT user_id, username, email, password_hash, role, created_at "
+    "FROM users WHERE user_id = %s"
+)
+
+INSERT_USER_SQL = (
+    "INSERT INTO users (username, email, password_hash, role) "
+    "VALUES (%(username)s, %(email)s, %(password_hash)s, %(role)s) "
+    "RETURNING user_id, username, email, role, created_at"
+)
+
+UPDATE_USER_PASSWORD_SQL = (
+    "UPDATE users SET password_hash = %s WHERE user_id = %s"
+)
 
 
 def _is_safe_redirect_url(target: str) -> bool:
@@ -24,13 +59,43 @@ def _is_safe_redirect_url(target: str) -> bool:
     return not parsed.scheme and not parsed.netloc and target.startswith("/")
 
 
+def _set_user_session(username: str, user_id: int = None, role: str = "admin") -> None:
+    """Store authenticated user details in Flask session."""
+    session.clear()
+    session["admin_logged_in"] = True
+    session["admin_username"] = username
+    session["user_role"] = role
+    if user_id is not None:
+        session["user_id"] = user_id
+
+
+def _ensure_default_admin_user(username: str, password: str):
+    """Ensure the default configured admin exists in users table when DB is reachable."""
+    try:
+        existing = fetch_one(GET_USER_BY_USERNAME_SQL, (username,))
+        if existing is not None:
+            return existing
+        return execute_query(
+            INSERT_USER_SQL,
+            {
+                "username": username,
+                "email": f"{username}@retail.local",
+                "password_hash": generate_password_hash(password),
+                "role": "admin",
+            },
+            returning=True,
+        )
+    except (errors.UndefinedTable, errors.UniqueViolation, psycopg2.OperationalError):
+        return None
+
+
 def login_required(view_func):
-    """Require an active admin session before accessing a protected route."""
+    """Require an active user session before accessing a protected route."""
 
     @wraps(view_func)
     def wrapped_view(*args, **kwargs):
         if not session.get("admin_logged_in"):
-            flash("Please log in as an administrator to access that page.", "warning")
+            flash("Please log in to access that page.", "warning")
             return redirect(url_for("auth.login", next=request.full_path.rstrip("?")))
         return view_func(*args, **kwargs)
 
@@ -39,7 +104,7 @@ def login_required(view_func):
 
 @auth_bp.route("/login", methods=["GET", "POST"])
 def login():
-    """Render the admin login form and authenticate credentials into session."""
+    """Render the login form and authenticate against PostgreSQL users or fallback admin config."""
     if session.get("admin_logged_in"):
         return redirect("/")
 
@@ -49,30 +114,154 @@ def login():
         username = (request.form.get("username") or "").strip()
         password = request.form.get("password") or ""
 
+        # 1. Try PostgreSQL users table (salted password hash)
+        db_user = None
+        db_available = True
+        try:
+            db_user = fetch_one(GET_USER_BY_USERNAME_SQL, (username,))
+        except (errors.UndefinedTable, psycopg2.OperationalError):
+            db_available = False
+
+        if db_user is not None:
+            if check_password_hash(db_user["password_hash"], password):
+                _set_user_session(
+                    db_user["username"],
+                    user_id=db_user["user_id"],
+                    role=db_user["role"],
+                )
+                flash(f"Welcome back, {db_user['username']}.", "success")
+                if _is_safe_redirect_url(next_url):
+                    return redirect(next_url)
+                return redirect("/")
+            flash("Invalid username or password.", "danger")
+            return render_template("auth/login.html", username=username, next_url=next_url), 401
+
+        # 2. Fallback to configured default administrator account
         expected_user = current_app.config.get("ADMIN_USERNAME", "admin")
         expected_pass = current_app.config.get("ADMIN_PASSWORD", "admin123")
-
         user_ok = hmac.compare_digest(username, expected_user)
         pass_ok = hmac.compare_digest(password, expected_pass)
 
         if user_ok and pass_ok:
-            session.clear()
-            session["admin_logged_in"] = True
-            session["admin_username"] = username
+            seeded = _ensure_default_admin_user(expected_user, expected_pass) if db_available else None
+            _set_user_session(
+                username,
+                user_id=seeded["user_id"] if seeded else None,
+                role=seeded["role"] if seeded else "admin",
+            )
             flash(f"Welcome back, {username}.", "success")
             if _is_safe_redirect_url(next_url):
                 return redirect(next_url)
             return redirect("/")
 
-        flash("Invalid administrator username or password.", "danger")
+        flash("Invalid username or password.", "danger")
         return render_template("auth/login.html", username=username, next_url=next_url), 401
 
     return render_template("auth/login.html", username="", next_url=next_url)
 
 
+@auth_bp.route("/register", methods=["GET", "POST"])
+def register():
+    """Register a new application account with a hashed password in PostgreSQL."""
+    if session.get("admin_logged_in"):
+        return redirect("/")
+
+    if request.method == "POST":
+        username = (request.form.get("username") or "").strip()
+        email = (request.form.get("email") or "").strip().lower()
+        password = request.form.get("password") or ""
+        confirm_password = request.form.get("confirm_password") or ""
+
+        form_errors = {}
+        if not USERNAME_RE.match(username):
+            form_errors["username"] = "Username must be 3-50 characters (letters, digits, _, ., -)."
+        if not EMAIL_RE.match(email) or len(email) > 120:
+            form_errors["email"] = "Enter a valid email address (max 120 characters)."
+        if len(password) < MIN_PASSWORD_LEN:
+            form_errors["password"] = f"Password must be at least {MIN_PASSWORD_LEN} characters."
+        if password != confirm_password:
+            form_errors["confirm_password"] = "Passwords do not match."
+
+        if not form_errors:
+            try:
+                created = execute_query(
+                    INSERT_USER_SQL,
+                    {
+                        "username": username,
+                        "email": email,
+                        "password_hash": generate_password_hash(password),
+                        "role": "staff",
+                    },
+                    returning=True,
+                )
+                _set_user_session(
+                    created["username"],
+                    user_id=created["user_id"],
+                    role=created["role"],
+                )
+                flash(f"Account created! Welcome, {created['username']}.", "success")
+                return redirect("/")
+            except errors.UniqueViolation:
+                form_errors["username"] = "That username or email is already registered."
+
+        return render_template(
+            "auth/register.html",
+            form_data={"username": username, "email": email},
+            errors=form_errors,
+        ), 400
+
+    return render_template("auth/register.html", form_data={}, errors={})
+
+
+@auth_bp.route("/profile", methods=["GET", "POST"])
+@login_required
+def profile():
+    """Display the logged-in user's account profile and allow password updates."""
+    user = None
+    user_id = session.get("user_id")
+    username = session.get("admin_username", "admin")
+
+    try:
+        if user_id is not None:
+            user = fetch_one(GET_USER_BY_ID_SQL, (user_id,))
+        if user is None:
+            user = fetch_one(GET_USER_BY_USERNAME_SQL, (username,))
+    except (errors.UndefinedTable, psycopg2.OperationalError):
+        user = None
+
+    form_errors = {}
+    if request.method == "POST":
+        current_password = request.form.get("current_password") or ""
+        new_password = request.form.get("new_password") or ""
+        confirm_password = request.form.get("confirm_password") or ""
+
+        if user is None:
+            flash("User account record is not stored in the database yet.", "warning")
+            return redirect(url_for("auth.profile"))
+
+        if not check_password_hash(user["password_hash"], current_password):
+            form_errors["current_password"] = "Current password is incorrect."
+        if len(new_password) < MIN_PASSWORD_LEN:
+            form_errors["new_password"] = f"New password must be at least {MIN_PASSWORD_LEN} characters."
+        if new_password != confirm_password:
+            form_errors["confirm_password"] = "New passwords do not match."
+
+        if not form_errors:
+            execute_query(
+                UPDATE_USER_PASSWORD_SQL,
+                (generate_password_hash(new_password), user["user_id"]),
+            )
+            flash("Your password has been updated.", "success")
+            return redirect(url_for("auth.profile"))
+
+        return render_template("auth/profile.html", user=user, errors=form_errors), 400
+
+    return render_template("auth/profile.html", user=user, errors=form_errors)
+
+
 @auth_bp.route("/logout", methods=["POST", "GET"])
 def logout():
-    """Clear the current administrator session and redirect to login."""
+    """Clear the current user session and redirect to login."""
     was_logged_in = session.get("admin_logged_in", False)
     session.clear()
     if was_logged_in:
