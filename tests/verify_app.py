@@ -176,6 +176,10 @@ def check_live_db_endpoints(app) -> tuple:
 
     errors = []
     client = app.test_client()
+    # Without a session every endpoint redirects to /login, which would pass as a 200.
+    with client.session_transaction() as sess:
+        sess["admin_logged_in"] = True
+        sess["user_role"] = "admin"
 
     endpoints = [
         "/",

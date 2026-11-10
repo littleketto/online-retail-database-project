@@ -25,7 +25,10 @@ USERNAME_RE = re.compile(r"^[A-Za-z0-9_.-]{3,50}$")
 EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 MIN_PASSWORD_LEN = 6
 VALID_ROLES = ("admin", "staff", "viewer")
-PUBLIC_AUTH_ENDPOINTS = {"auth.login", "auth.logout", "auth.register", "auth.profile"}
+# The only endpoints reachable without a session; everything else is denied by default.
+PUBLIC_ENDPOINTS = {"static", "health", "auth.login", "auth.logout", "auth.register"}
+# Require a session, but are open to every role (viewers may change their own password).
+ALL_ROLES_ENDPOINTS = {"auth.profile"}
 
 
 # ---------------------------------------------------------------------------
@@ -157,12 +160,23 @@ def inject_role_helpers():
 
 @auth_bp.before_app_request
 def enforce_rbac():
-    """Enforce role-based permissions globally for logged-in viewer and staff accounts."""
-    if not session.get("admin_logged_in"):
+    """Deny anonymous access by default, then enforce viewer and staff role permissions."""
+    endpoint = request.endpoint or ""
+    if endpoint in PUBLIC_ENDPOINTS:
         return None
 
-    endpoint = request.endpoint or ""
-    if endpoint == "static" or endpoint in PUBLIC_AUTH_ENDPOINTS:
+    if not session.get("admin_logged_in"):
+        # Unmatched URLs (e.g. the browser's /favicon.ico) should not queue a message.
+        if endpoint:
+            flash("Please log in to access that page.", "warning")
+        # The login redirect is a GET, so do not send users back to a POST-only URL.
+        accepts_get = request.method == "GET" or (
+            request.url_rule is not None and "GET" in request.url_rule.methods
+        )
+        next_url = request.full_path.rstrip("?") if accepts_get else None
+        return redirect(url_for("auth.login", next=next_url))
+
+    if endpoint in ALL_ROLES_ENDPOINTS:
         return None
 
     role = session.get("user_role", "admin")
