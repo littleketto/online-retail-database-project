@@ -15,6 +15,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import psycopg2
+from dotenv import load_dotenv
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 if str(ROOT_DIR) not in sys.path:
@@ -22,6 +23,10 @@ if str(ROOT_DIR) not in sys.path:
 
 # config.py refuses to load without a key; use a throwaway one for this run.
 os.environ["FLASK_SECRET_KEY"] = secrets.token_hex(32)
+# It also requires a database password; keep the real one from .env for the live checks.
+load_dotenv(ROOT_DIR / ".env")
+if not os.environ.get("APP_DB_PASSWORD", "").strip():
+    os.environ["APP_DB_PASSWORD"] = secrets.token_hex(24)
 
 from app import create_app
 from routes import auth

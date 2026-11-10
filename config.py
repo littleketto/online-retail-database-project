@@ -23,6 +23,17 @@ def _require_secret_key() -> str:
     return secret_key
 
 
+def _require_db_password() -> str:
+    """Return APP_DB_PASSWORD, refusing to start without one."""
+    password = os.getenv("APP_DB_PASSWORD", "")
+    if not password.strip():
+        raise RuntimeError(
+            "APP_DB_PASSWORD is not set. Add the password of the application's "
+            "database role to .env (see .env.example)."
+        )
+    return password
+
+
 class Config:
     """Application and PostgreSQL database configuration."""
 
@@ -33,8 +44,9 @@ class Config:
     DB_HOST = os.getenv("POSTGRES_HOST", "localhost")
     DB_PORT = int(os.getenv("POSTGRES_PORT", "5432"))
     DB_NAME = os.getenv("POSTGRES_DB", "retail_db")
-    DB_USER = os.getenv("POSTGRES_USER", "postgres")
-    DB_PASSWORD = os.getenv("POSTGRES_PASSWORD", "postgres123")
+    # The app's own non-superuser role; POSTGRES_USER is the superuser and is not used here
+    DB_USER = os.getenv("APP_DB_USER", "retail_app")
+    DB_PASSWORD = _require_db_password()
 
     # File Upload Settings (for product images)
     UPLOAD_FOLDER = os.path.join(BASE_DIR, "static", "uploads")

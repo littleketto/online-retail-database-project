@@ -58,22 +58,39 @@ cd online-retail-database-project
 cp .env.example .env
 python -c "import secrets; print(secrets.token_hex(32))"
 ```
-Paste the generated value into `.env` as `FLASK_SECRET_KEY`. The application and `docker compose` refuse to start without it.
+Paste the generated value into `.env` as `FLASK_SECRET_KEY`. Then generate a separate password for each of these with `python -c "import secrets; print(secrets.token_hex(24))"`:
+
+| Variable | Used for |
+| :--- | :--- |
+| `POSTGRES_PASSWORD` | PostgreSQL superuser (`POSTGRES_USER`), for administration only |
+| `APP_DB_PASSWORD` | `retail_app` (`APP_DB_USER`), the non-superuser role the application connects with |
+| `PGADMIN_PASSWORD` | pgAdmin login |
+
+There are no default passwords: `docker compose` refuses to start while any of these is empty, and the application requires `FLASK_SECRET_KEY` and `APP_DB_PASSWORD`.
 
 ### 3. Start PostgreSQL Container
 ```bash
 docker compose up -d postgres pgadmin
 ```
+On the first start with an empty data volume, this also creates the tables (`sql/schema.sql`) and the application role (`sql/app_role.sql`). PostgreSQL (`5432`) and pgAdmin (`http://localhost:5050`) are reachable only from this machine.
+
+**Upgrading an existing data volume:** the init scripts and `POSTGRES_PASSWORD` only apply to an empty volume, so the old superuser password stays valid until you change it. After filling in `.env`, run the following and enter the new `POSTGRES_PASSWORD` when prompted (`-V` also resets pgAdmin, including its old login and saved servers):
+```bash
+docker compose up -d -V postgres pgadmin
+docker compose exec postgres psql -U postgres -d retail_db -c "\password postgres"
+docker compose exec postgres psql -U postgres -d retail_db -f /docker-entrypoint-initdb.d/10-schema.sql
+docker compose exec postgres psql -U postgres -d retail_db -f /docker-entrypoint-initdb.d/20-app_role.sql
+```
+Run the last two commands again whenever `sql/schema.sql` or `sql/app_role.sql` changes. New tables must be added to the grants in `sql/app_role.sql`.
 
 ### 4. Install Python Dependencies
 ```bash
 python -m pip install -r requirements.txt
 ```
 
-### 5. Create the Tables and the First Admin
+### 5. Create the First Admin
 There is no default account. Set `ADMIN_USERNAME` and `ADMIN_PASSWORD` (at least 12 characters) in `.env`, then run:
 ```bash
-docker compose exec -T postgres psql -U postgres -d retail_db < sql/schema.sql
 python -m flask --app app create-admin
 ```
 The command refuses to run once any admin exists. Clear `ADMIN_PASSWORD` from `.env` afterwards; logins only check the `users` table. Further accounts register as `viewer` and can be promoted by an admin on the user management page.
