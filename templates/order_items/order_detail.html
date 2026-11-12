@@ -26,8 +26,10 @@
             </span>
         </div>
     </div>
+{% set is_locked = order.order_status in ('Delivered', 'Cancelled') %}
     <div class="d-flex gap-2">
-        <button type="button" class="btn btn-primary" data-bs-toggle="modal" data-bs-target="#addOrderItemModal">
+        <button type="button" class="btn btn-primary"
+                {% if is_locked %}disabled title="Finalized orders cannot be modified"{% else %}data-bs-toggle="modal" data-bs-target="#addOrderItemModal"{% endif %}>
             <i class="bi bi-plus-lg me-1"></i>Add Item
         </button>
         <a href="{{ url_for('orders.order_invoice', order_id=order.order_id) }}" class="btn btn-outline-secondary">
@@ -35,6 +37,13 @@
         </a>
     </div>
 </div>
+
+{% if is_locked %}
+<div class="alert alert-secondary small py-2 mb-3">
+    <i class="bi bi-lock me-1"></i>
+    This order is <strong>{{ order.order_status }}</strong>. Line items are locked to preserve order history.
+</div>
+{% endif %}
 
 <div class="row g-3 mb-3">
     <div class="col-md-4">
@@ -96,6 +105,9 @@
                     <td class="text-end text-nowrap">{{ "{:.0f}%".format(item.discount_rate * 100) }}</td>
                     <td class="text-end text-nowrap fw-semibold">&pound;{{ "{:,.2f}".format(item.line_total) }}</td>
                     <td class="text-end text-nowrap">
+                        {% if is_locked %}
+                        <span class="text-muted small"><i class="bi bi-lock"></i> Locked</span>
+                        {% else %}
                         <a href="{{ url_for('order_items.edit_order_item', item_id=item.item_id) }}"
                            class="btn btn-sm btn-outline-secondary" title="Edit line item">
                             <i class="bi bi-pencil"></i><span class="d-none d-lg-inline ms-1">Edit</span>
@@ -106,6 +118,7 @@
                                 data-item-name="line item #{{ item.item_id }} ({{ item.product_name }})">
                             <i class="bi bi-trash"></i><span class="d-none d-lg-inline ms-1">Remove</span>
                         </button>
+                        {% endif %}
                     </td>
                 </tr>
                 {% endfor %}

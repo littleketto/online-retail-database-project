@@ -49,15 +49,26 @@
         <div class="card card-shadow">
             <div class="card-body">
                 <h2 class="h6 text-muted text-uppercase mb-3">New status</h2>
+                {% if not allowed_next %}
+                <div class="alert alert-secondary small py-2 mb-3">
+                    <i class="bi bi-lock me-1"></i>
+                    Orders in <strong>{{ order.order_status }}</strong> status are finalized and cannot transition to another status.
+                </div>
+                {% endif %}
                 <form method="post">
                     <div class="list-group mb-3" role="radiogroup" aria-label="Order status">
                         {% for item in statuses %}
-                        <label class="list-group-item d-flex gap-3 align-items-start" for="status-{{ loop.index }}">
+                        {% set is_current = (item == order.order_status) %}
+                        {% set is_allowed = is_current or (item in allowed_next) %}
+                        <label class="list-group-item d-flex gap-3 align-items-start{% if not is_allowed %} bg-light text-muted opacity-75{% endif %}" for="status-{{ loop.index }}">
                             <input class="form-check-input flex-shrink-0 mt-1" type="radio" name="order_status"
-                                   id="status-{{ loop.index }}" value="{{ item }}"{% if item == order.order_status %} checked{% endif %}>
+                                   id="status-{{ loop.index }}" value="{{ item }}"
+                                   {% if is_current %} checked{% endif %}
+                                   {% if not is_allowed %} disabled{% endif %}>
                             <span>
                                 <span class="badge-status badge-status-{{ item|lower|replace(' ', '-') }}">{{ item }}</span>
-                                {% if item == order.order_status %}<span class="text-muted small ms-1">(current)</span>{% endif %}
+                                {% if is_current %}<span class="text-muted small ms-1">(current)</span>{% endif %}
+                                {% if not is_allowed %}<span class="text-muted small ms-1">(not allowed)</span>{% endif %}
                                 <span class="d-block text-muted small mt-1">{{ descriptions[item] }}</span>
                             </span>
                         </label>
@@ -65,7 +76,9 @@
                     </div>
                     <div class="d-flex justify-content-end gap-2">
                         <a href="{{ url_for('orders.list_orders') }}" class="btn btn-outline-secondary">Back</a>
-                        <button type="submit" class="btn btn-primary"><i class="bi bi-check-lg me-1"></i>Save status</button>
+                        <button type="submit" class="btn btn-primary"{% if not allowed_next %} disabled{% endif %}>
+                            <i class="bi bi-check-lg me-1"></i>Save status
+                        </button>
                     </div>
                 </form>
             </div>

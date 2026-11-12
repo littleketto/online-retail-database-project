@@ -71,7 +71,7 @@ GET_ORDER_HEADER_SQL = (
 GET_ORDER_ITEM_SQL = (
     "SELECT oi.item_id, oi.order_id, oi.product_id, oi.quantity, "
     "oi.unit_price, oi.discount_rate, oi.line_total, oi.item_notes, "
-    "o.invoice_no, p.stock_code, p.product_name, p.stock_quantity "
+    "o.invoice_no, o.order_status, p.stock_code, p.product_name, p.stock_quantity "
     "FROM order_items oi "
     "JOIN orders o ON o.order_id = oi.order_id "
     "JOIN products p ON p.product_id = oi.product_id "
@@ -352,12 +352,22 @@ def order_detail_items(order_id: int):
     )
 
 
+LOCKED_ORDER_STATUSES = ("Delivered", "Cancelled")
+
+
 @order_items_bp.route("/order/<int:order_id>/add", methods=["POST"])
 def add_order_item(order_id: int):
     """Add a new line item to an order and recalculate the order total atomically."""
     order = get_order_header(order_id)
     if order is None:
         abort(404)
+
+    if order["order_status"] in LOCKED_ORDER_STATUSES:
+        flash(
+            f"Order {order['invoice_no']} is {order['order_status']}; new items cannot be added.",
+            "danger",
+        )
+        return redirect(url_for("order_items.order_detail_items", order_id=order_id))
 
     data, form_errors = validate_order_item_form(request.form, require_product=True)
     if form_errors:
@@ -408,6 +418,13 @@ def edit_order_item(item_id: int):
     item = get_order_item(item_id)
     if item is None:
         abort(404)
+
+    if item["order_status"] in LOCKED_ORDER_STATUSES:
+        flash(
+            f"Order {item['invoice_no']} is {item['order_status']}; line items cannot be edited.",
+            "danger",
+        )
+        return redirect(url_for("order_items.order_detail_items", order_id=item["order_id"]))
 
     if request.method == "POST":
         data, form_errors = validate_order_item_form(request.form, require_product=False)
@@ -471,6 +488,13 @@ def delete_order_item(item_id: int):
     if item is None:
         flash(f"Line item #{item_id} does not exist.", "warning")
         return redirect(url_for("order_items.list_order_items"))
+
+    if item["order_status"] in LOCKED_ORDER_STATUSES:
+        flash(
+            f"Order {item['invoice_no']} is {item['order_status']}; line items cannot be removed.",
+            "danger",
+        )
+        return redirect(url_for("order_items.order_detail_items", order_id=item["order_id"]))
 
     order_id = item["order_id"]
     with transaction() as cur:

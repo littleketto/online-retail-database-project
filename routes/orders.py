@@ -276,23 +276,40 @@ def create_order():
     )
 
 
+ALLOWED_STATUS_TRANSITIONS = {
+    "Pending": ("Processing", "Shipped", "Cancelled"),
+    "Processing": ("Shipped", "Delivered", "Cancelled"),
+    "Shipped": ("Delivered",),
+    "Delivered": (),
+    "Cancelled": (),
+}
+
+
 @orders_bp.route("/<int:order_id>/status", methods=["GET", "POST"])
 def update_order_status(order_id: int):
-    """Change an order's status with a radio button selector."""
+    """Change an order's status with a radio button selector and lifecycle transition guard."""
     order = get_order(order_id)
     if order is None:
         abort(404)
+
+    current_status = order["order_status"]
+    allowed_next = ALLOWED_STATUS_TRANSITIONS.get(current_status, ())
 
     if request.method == "POST":
         new_status = request.form.get("order_status", "")
         if new_status not in ORDER_STATUSES:
             flash("Select a valid status.", "danger")
-        elif new_status == order["order_status"]:
+        elif new_status == current_status:
             flash(f"Order {order['invoice_no']} is already {new_status}.", "info")
             return redirect(url_for("orders.list_orders"))
+        elif new_status not in allowed_next:
+            flash(
+                f"Invalid status transition: {current_status} orders cannot be changed to {new_status}.",
+                "danger",
+            )
         else:
             execute_query(UPDATE_ORDER_STATUS_SQL, (new_status, order_id))
-            flash(f"Order {order['invoice_no']} changed from {order['order_status']} to {new_status}.", "success")
+            flash(f"Order {order['invoice_no']} changed from {current_status} to {new_status}.", "success")
             return redirect(url_for("orders.list_orders"))
 
     return render_template(
@@ -300,6 +317,7 @@ def update_order_status(order_id: int):
         order=order,
         item_count=len(get_order_items(order_id)),
         statuses=ORDER_STATUSES,
+        allowed_next=allowed_next,
     )
 
 
