@@ -29,10 +29,21 @@
             </h2>
             <div class="small">
                 {% for item in low_stock_products %}
-                <span class="badge text-bg-dark me-1 mb-1">
+                <button type="button"
+                        class="btn btn-dark btn-sm py-0 px-2 me-1 mb-1 quick-restock-btn"
+                        data-bs-toggle="modal"
+                        data-bs-target="#quickRestockModal"
+                        data-action="{{ url_for('products.adjust_product_stock', product_id=item.product_id) }}"
+                        data-product-name="{{ item.product_name }}"
+                        data-stock-code="{{ item.stock_code }}"
+                        data-current-stock="{{ item.stock_quantity }}"
+                        data-supplier-name="{{ item.supplier_name }}"
+                        data-lead-time="{{ item.lead_time_days }}"
+                        title="Click to quick-restock from {{ item.supplier_name }} ({{ item.lead_time_days }}d lead time)">
                     {{ item.product_name }} ({{ item.stock_code }}):
                     <strong class="text-warning">{{ item.stock_quantity }} left</strong>
-                </span>
+                    <i class="bi bi-plus-circle ms-1 text-info"></i>
+                </button>
                 {% endfor %}
             </div>
         </div>
@@ -237,6 +248,56 @@
     </div>
 </div>
 {% endif %}
+
+{# Quick Restock Modal with Supplier Lead Time #}
+<div class="modal fade" id="quickRestockModal" tabindex="-1" aria-labelledby="quickRestockModalLabel" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-centered">
+        <div class="modal-content">
+            <form id="quickRestockForm" method="post" action="">
+                <input type="hidden" name="next" value="/">
+                <div class="modal-header">
+                    <h2 class="modal-title fs-5" id="quickRestockModalLabel">
+                        <i class="bi bi-box-arrow-in-down me-1 text-primary"></i>Quick Restock
+                    </h2>
+                    <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+                </div>
+                <div class="modal-body">
+                    <div class="mb-3 pb-2 border-bottom">
+                        <div class="fw-semibold" id="restockProductName"></div>
+                        <div class="small text-muted">
+                            Stock Code: <code id="restockStockCode"></code> &middot;
+                            Current Stock: <strong id="restockCurrentStock"></strong> units
+                        </div>
+                    </div>
+
+                    <div class="alert alert-info small py-2 mb-3">
+                        <i class="bi bi-truck me-1"></i>
+                        Supplier: <strong id="restockSupplierName"></strong>
+                        (Estimated lead time: <strong id="restockLeadTime"></strong> days)
+                    </div>
+
+                    <label for="restockDelta" class="form-label">Units to Add <span class="text-danger">*</span></label>
+                    <div class="input-group mb-2">
+                        <span class="input-group-text">+</span>
+                        <input type="number" id="restockDelta" name="delta" class="form-control"
+                               min="1" max="10000" step="1" value="25" required>
+                    </div>
+                    <div class="d-flex gap-2">
+                        <button type="button" class="btn btn-outline-secondary btn-sm restock-preset" data-amount="25">+25</button>
+                        <button type="button" class="btn btn-outline-secondary btn-sm restock-preset" data-amount="50">+50</button>
+                        <button type="button" class="btn btn-outline-secondary btn-sm restock-preset" data-amount="100">+100</button>
+                    </div>
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
+                    <button type="submit" class="btn btn-primary">
+                        <i class="bi bi-check-lg me-1"></i>Confirm Restock
+                    </button>
+                </div>
+            </form>
+        </div>
+    </div>
+</div>
 {% endblock %}
 
 {% block extra_scripts %}
@@ -292,6 +353,28 @@
                 plugins: { legend: { display: false } },
                 scales: { x: { beginAtZero: true } },
             },
+        });
+    }
+
+    const restockModal = document.getElementById("quickRestockModal");
+    const restockForm = document.getElementById("quickRestockForm");
+    const restockDelta = document.getElementById("restockDelta");
+    if (restockModal && restockForm && restockDelta) {
+        restockModal.addEventListener("show.bs.modal", function (event) {
+            const btn = event.relatedTarget;
+            if (!btn) return;
+            restockForm.action = btn.getAttribute("data-action") || "";
+            document.getElementById("restockProductName").textContent = btn.getAttribute("data-product-name") || "";
+            document.getElementById("restockStockCode").textContent = btn.getAttribute("data-stock-code") || "";
+            document.getElementById("restockCurrentStock").textContent = btn.getAttribute("data-current-stock") || "0";
+            document.getElementById("restockSupplierName").textContent = btn.getAttribute("data-supplier-name") || "";
+            document.getElementById("restockLeadTime").textContent = btn.getAttribute("data-lead-time") || "—";
+            restockDelta.value = "25";
+        });
+        document.querySelectorAll(".restock-preset").forEach(function (btn) {
+            btn.addEventListener("click", function () {
+                restockDelta.value = btn.getAttribute("data-amount") || "25";
+            });
         });
     }
 })();

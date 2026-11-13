@@ -16,10 +16,17 @@ def _get_low_stock_products(threshold: int = LOW_STOCK_THRESHOLD, limit: int = 8
     ) or {}
     items = fetch_all(
         """
-        SELECT product_id, stock_code, product_name, stock_quantity
-        FROM products
-        WHERE stock_quantity <= %s
-        ORDER BY stock_quantity ASC, product_name ASC
+        SELECT
+            p.product_id,
+            p.stock_code,
+            p.product_name,
+            p.stock_quantity,
+            s.company_name AS supplier_name,
+            s.lead_time_days
+        FROM products p
+        JOIN suppliers s ON s.supplier_id = p.supplier_id
+        WHERE p.stock_quantity <= %s
+        ORDER BY p.stock_quantity ASC, p.product_name ASC
         LIMIT %s
         """,
         (threshold, limit),

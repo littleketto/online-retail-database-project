@@ -599,21 +599,28 @@ def edit_product(product_id: int):
 @products_bp.route("/<int:product_id>/stock", methods=["POST"])
 def adjust_product_stock(product_id: int):
     """Atomically adjust a product's stock quantity by a positive or negative delta."""
+    next_url = (request.form.get("next") or "").strip()
+    redirect_target = (
+        next_url
+        if next_url.startswith("/") and not next_url.startswith("//")
+        else url_for("products.list_products")
+    )
+
     product = get_product(product_id)
     if product is None:
         flash(f"Product #{product_id} does not exist.", "warning")
-        return redirect(url_for("products.list_products"))
+        return redirect(redirect_target)
 
     raw_delta = (request.form.get("delta") or "").strip()
     try:
         delta = int(raw_delta)
     except ValueError:
         flash("Stock adjustment must be a whole number.", "danger")
-        return redirect(url_for("products.list_products"))
+        return redirect(redirect_target)
 
     if delta == 0:
         flash("Stock adjustment was 0; no changes made.", "info")
-        return redirect(url_for("products.list_products"))
+        return redirect(redirect_target)
 
     updated = execute_query(ADJUST_PRODUCT_STOCK_SQL, (delta, product_id, delta), returning=True)
     if updated is None:
@@ -628,7 +635,7 @@ def adjust_product_stock(product_id: int):
             f"(new stock: {updated['stock_quantity']}).",
             "success",
         )
-    return redirect(url_for("products.list_products"))
+    return redirect(redirect_target)
 
 
 @products_bp.route("/<int:product_id>/delete", methods=["POST"])
