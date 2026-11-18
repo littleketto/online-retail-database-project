@@ -27,6 +27,21 @@ EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 MIN_PASSWORD_LEN = 6
 MIN_ADMIN_PASSWORD_LEN = 12
 VALID_ROLES = ("admin", "staff", "viewer")
+# Names nobody may self-register, in lowercase; create-admin may still use them.
+RESERVED_USERNAMES = {
+    "admin",
+    "administrator",
+    "moderator",
+    "owner",
+    "postgres",
+    "root",
+    "staff",
+    "superadmin",
+    "superuser",
+    "support",
+    "sysadmin",
+    "system",
+}
 # The only endpoints reachable without a session; everything else is denied by default.
 PUBLIC_ENDPOINTS = {"static", "health", "auth.login", "auth.logout", "auth.register"}
 # Require a session, but are open to every role (viewers may change their own password).
@@ -287,12 +302,26 @@ def register():
         form_errors = {}
         if not USERNAME_RE.match(username):
             form_errors["username"] = "Username must be 3-50 characters (letters, digits, _, ., -)."
+        elif username.lower() in RESERVED_USERNAMES:
+            form_errors["username"] = "That username is reserved. Choose a different one."
         if not EMAIL_RE.match(email) or len(email) > 120:
             form_errors["email"] = "Enter a valid email address (max 120 characters)."
         if len(password) < MIN_PASSWORD_LEN:
             form_errors["password"] = f"Password must be at least {MIN_PASSWORD_LEN} characters."
         if password != confirm_password:
             form_errors["confirm_password"] = "Passwords do not match."
+
+        if not form_errors:
+            try:
+                if fetch_one(GET_USER_BY_USERNAME_SQL, (username,)) is not None:
+                    form_errors["username"] = "That username or email is already registered."
+            except (errors.UndefinedTable, psycopg2.OperationalError):
+                flash("Registration is unavailable because the user database cannot be reached.", "danger")
+                return render_template(
+                    "auth/register.html",
+                    form_data={"username": username, "email": email},
+                    errors={},
+                ), 503
 
         if not form_errors:
             try:
@@ -314,6 +343,7 @@ def register():
                 flash(f"Account created! Welcome, {created['username']}.", "success")
                 return redirect("/")
             except errors.UniqueViolation:
+                # Duplicate email, or a concurrent request took the name after the check above.
                 form_errors["username"] = "That username or email is already registered."
 
         return render_template(

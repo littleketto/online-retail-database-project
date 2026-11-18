@@ -189,6 +189,8 @@ CREATE INDEX IF NOT EXISTS idx_audit_logs_changed_at   ON audit_logs (changed_at
 
 CREATE INDEX IF NOT EXISTS idx_product_images_product_id ON product_images (product_id);
 CREATE INDEX IF NOT EXISTS idx_users_username            ON users (username);
+-- Logins match LOWER(username), so names differing only in case must not coexist.
+CREATE UNIQUE INDEX IF NOT EXISTS uq_users_lower_username ON users (LOWER(username));
 
 -- =========================================================
 -- Analytical SQL Views (Pre-aggregated to prevent join fan-out)

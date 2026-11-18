@@ -15,6 +15,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import psycopg2
+import psycopg2.errors
 from dotenv import load_dotenv
 from flask import render_template, session
 
@@ -114,6 +115,13 @@ class FakeUsersTable:
     def execute_query(self, query, params=None, returning=False):
         if query != auth.INSERT_USER_SQL:
             raise AssertionError(f"Unexpected query: {query}")
+        # Mirrors uq_users_lower_username and the UNIQUE constraint on email.
+        for existing in self.rows:
+            if (
+                existing["username"].lower() == params["username"].lower()
+                or existing.get("email") == params["email"]
+            ):
+                raise psycopg2.errors.UniqueViolation("duplicate key")
         row = {"user_id": len(self.rows) + 1, **params}
         self.rows.append(row)
         return row
@@ -172,6 +180,67 @@ def check_admin_bootstrap(app) -> list:
     with patch.object(auth, "fetch_one", side_effect=psycopg2.OperationalError("down")):
         if login_status("admin", "admin123") != 503:
             errors.append("Login did not fail with 503 while the database is unreachable.")
+
+    return errors
+
+
+def check_registration(app) -> list:
+    """Verify /register rejects reserved names and names differing only in letter case."""
+    errors = []
+    users = FakeUsersTable()
+    password = secrets.token_urlsafe(16)
+
+    def register(name, email):
+        return app.test_client().post(
+            "/register",
+            data={
+                "username": name,
+                "email": email,
+                "password": password,
+                "confirm_password": password,
+            },
+        )
+
+    def expect_duplicate(name, email, case):
+        resp = register(name, email)
+        rejected = resp.status_code == 400 and b"already registered" in resp.data
+        if not rejected or len(users.rows) != 1:
+            errors.append(f"{case} was not rejected by /register ({resp.status_code}).")
+
+    with users.patched():
+        required = {"admin", "administrator", "root", "system", "superuser"}
+        for reserved in sorted(required | auth.RESERVED_USERNAMES):
+            for name in (reserved, reserved.upper(), reserved.capitalize(), f" {reserved} "):
+                resp = register(name, "someone@example.com")
+                if resp.status_code != 400 or b"is reserved" not in resp.data or users.rows:
+                    errors.append(f"Reserved username {name!r} was not rejected by /register.")
+                    users.rows.clear()
+
+        resp = register("Alice", "alice@example.com")
+        if resp.status_code != 302 or [row["role"] for row in users.rows] != ["viewer"]:
+            errors.append(f"A valid registration did not create a viewer ({resp.status_code}).")
+
+        # The lookup alone must catch these, so reaching the INSERT is a failure.
+        with patch.object(auth, "execute_query", side_effect=AssertionError("INSERT attempted")):
+            for name in ("Alice", "alice", "ALICE"):
+                expect_duplicate(name, "other@example.com", f"Duplicate username {name!r}")
+
+        expect_duplicate("bob", "alice@example.com", "Duplicate email")
+
+        # A concurrent registration passes the lookup and is stopped by the unique index.
+        with patch.object(auth, "fetch_one", return_value=None):
+            expect_duplicate("ALICE", "other@example.com", "Concurrent duplicate username")
+
+    with patch.object(auth, "fetch_one", side_effect=psycopg2.OperationalError("down")):
+        if register("carol", "carol@example.com").status_code != 503:
+            errors.append("Registration did not fail with 503 while the database is unreachable.")
+
+    schema = (ROOT_DIR / "sql" / "schema.sql").read_text(encoding="utf-8")
+    index_sql = (
+        "CREATE UNIQUE INDEX IF NOT EXISTS uq_users_lower_username ON users (LOWER(username));"
+    )
+    if index_sql not in schema.splitlines():
+        errors.append("sql/schema.sql lacks the unique index on LOWER(username).")
 
     return errors
 
@@ -369,37 +438,42 @@ def main() -> int:
 
     all_errors = []
 
-    print("[1/7]Checking blueprint and CRUD route registration...")
+    print("[1/8]Checking blueprint and CRUD route registration...")
     bp_errors = check_blueprints_and_routes(app)
     all_errors.extend(bp_errors)
     print("  PASS" if not bp_errors else f"  FAIL ({len(bp_errors)} issue(s))")
 
-    print("[2/7]Checking /health, /login, and /logout session flow...")
+    print("[2/8]Checking /health, /login, and /logout session flow...")
     auth_errors = check_auth_and_health(app)
     all_errors.extend(auth_errors)
     print("  PASS" if not auth_errors else f"  FAIL ({len(auth_errors)} issue(s))")
 
-    print("[3/7]Running static SQL injection safety checks...")
+    print("[3/8]Running static SQL injection safety checks...")
     sql_errors = check_sql_safety()
     all_errors.extend(sql_errors)
     print("  PASS" if not sql_errors else f"  FAIL ({len(sql_errors)} issue(s))")
 
-    print("[4/7]Checking that FLASK_SECRET_KEY is mandatory...")
+    print("[4/8]Checking that FLASK_SECRET_KEY is mandatory...")
     key_errors = check_secret_key_required()
     all_errors.extend(key_errors)
     print("  PASS" if not key_errors else f"  FAIL ({len(key_errors)} issue(s))")
 
-    print("[5/7]Checking first-admin bootstrap and absence of default credentials...")
+    print("[5/8]Checking first-admin bootstrap and absence of default credentials...")
     bootstrap_errors = check_admin_bootstrap(app)
     all_errors.extend(bootstrap_errors)
     print("  PASS" if not bootstrap_errors else f"  FAIL ({len(bootstrap_errors)} issue(s))")
 
-    print("[6/7] Checking login on read pages and role limits on exports...")
+    print("[6/8] Checking login on read pages and role limits on exports...")
     access_errors = check_read_access(app)
     all_errors.extend(access_errors)
     print("  PASS" if not access_errors else f"  FAIL ({len(access_errors)} issue(s))")
 
-    print("[7/7] Checking live database endpoints (if PostgreSQL is running)...")
+    print("[7/8] Checking reserved and duplicate usernames on registration...")
+    register_errors = check_registration(app)
+    all_errors.extend(register_errors)
+    print("  PASS" if not register_errors else f"  FAIL ({len(register_errors)} issue(s))")
+
+    print("[8/8] Checking live database endpoints (if PostgreSQL is running)...")
     live_errors, live_msg = check_live_db_endpoints(app)
     all_errors.extend(live_errors)
     print(f"  {live_msg}")
