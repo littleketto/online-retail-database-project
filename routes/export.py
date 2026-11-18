@@ -7,8 +7,12 @@ import json
 from flask import Blueprint, Response, abort, render_template, request
 
 from db import fetch_all, fetch_one
+from routes.auth import role_required
 
 export_bp = Blueprint("export", __name__, url_prefix="/export")
+
+# Bulk downloads contain customer and payment data, so viewers are excluded.
+EXPORT_ROLES = ("admin", "staff")
 
 # Strict static SQL map for all 9 main tables (prevents SQL injection via table/column names)
 EXPORT_TABLES = {
@@ -193,6 +197,7 @@ def _json_default(value):
 
 
 @export_bp.route("/")
+@role_required(*EXPORT_ROLES)
 def export_index():
     """Show a unified CSV and JSON download center for all 9 database tables."""
     tables = []
@@ -216,6 +221,7 @@ def export_index():
 
 @export_bp.route("/<string:table_name>.csv")
 @export_bp.route("/<string:table_name>")
+@role_required(*EXPORT_ROLES)
 def export_table_csv(table_name: str):
     """Export the requested table as a downloadable UTF-8 CSV file using raw SQL."""
     key = table_name.lower()
@@ -245,6 +251,7 @@ def export_table_csv(table_name: str):
 
 
 @export_bp.route("/<string:table_name>.json")
+@role_required(*EXPORT_ROLES)
 def export_table_json(table_name: str):
     """Export the requested table as a downloadable UTF-8 JSON file using raw SQL."""
     key = table_name.lower()

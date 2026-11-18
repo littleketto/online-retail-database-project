@@ -16,6 +16,7 @@ from unittest.mock import patch
 
 import psycopg2
 from dotenv import load_dotenv
+from flask import render_template, session
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 if str(ROOT_DIR) not in sys.path:
@@ -29,7 +30,7 @@ if not os.environ.get("APP_DB_PASSWORD", "").strip():
     os.environ["APP_DB_PASSWORD"] = secrets.token_hex(24)
 
 from app import create_app
-from routes import auth
+from routes import auth, export
 
 MAIN_ENTITIES = (
     "customers",
@@ -230,6 +231,53 @@ def check_auth_and_health(app) -> list:
     return errors
 
 
+def check_read_access(app) -> list:
+    """Verify reads need a login and bulk exports need the admin or staff role."""
+    errors = []
+    urls = app.url_map.bind("localhost")
+    get_urls = {}
+    for rule in app.url_map.iter_rules():
+        if "GET" in rule.methods and rule.endpoint not in auth.PUBLIC_ENDPOINTS:
+            get_urls[rule.endpoint] = urls.build(rule.endpoint, {arg: 1 for arg in rule.arguments})
+
+    for prefix in ("orders.order_invoice", "search.", "analytics."):
+        if not any(endpoint.startswith(prefix) for endpoint in get_urls):
+            errors.append(f"No GET route found for '{prefix}'.")
+
+    export_paths = ["/export/"] + [
+        f"/export/{table}{suffix}"
+        for table in export.EXPORT_TABLES
+        for suffix in ("", ".csv", ".json")
+    ]
+    for url in [*get_urls.values(), *export_paths]:
+        resp = app.test_client().get(url)
+        if resp.status_code != 302 or not resp.location.startswith("/login"):
+            errors.append(f"Anonymous GET {url} was not sent to /login ({resp.status_code}).")
+
+    # Fake rows keep these checks independent of a real database.
+    fake_db = patch.multiple(
+        export, fetch_all=lambda *args: [], fetch_one=lambda *args: {"cnt": 0}
+    )
+    with fake_db:
+        for role, expected in (("viewer", 403), ("staff", 200), ("admin", 200)):
+            client = app.test_client()
+            with client.session_transaction() as sess:
+                sess["admin_logged_in"] = True
+                sess["user_role"] = role
+            for url in export_paths:
+                status = client.get(url).status_code
+                if status != expected:
+                    errors.append(f"{role} GET {url} expected {expected}, got {status}.")
+
+            with app.test_request_context():
+                session.update(admin_logged_in=True, user_role=role)
+                html = render_template("partials/_export_button.html", export_table="payments")
+            if ("/export/" in html) != (expected == 200):
+                errors.append(f"Export buttons have the wrong visibility for {role}.")
+
+    return errors
+
+
 def _node_mentions_request(node: ast.AST) -> bool:
     for child in ast.walk(node):
         if isinstance(child, ast.Name) and child.id == "request":
@@ -321,32 +369,37 @@ def main() -> int:
 
     all_errors = []
 
-    print("[1/6] Checking blueprint and CRUD route registration...")
+    print("[1/7]Checking blueprint and CRUD route registration...")
     bp_errors = check_blueprints_and_routes(app)
     all_errors.extend(bp_errors)
     print("  PASS" if not bp_errors else f"  FAIL ({len(bp_errors)} issue(s))")
 
-    print("[2/6]Checking /health, /login, and /logout session flow...")
+    print("[2/7]Checking /health, /login, and /logout session flow...")
     auth_errors = check_auth_and_health(app)
     all_errors.extend(auth_errors)
     print("  PASS" if not auth_errors else f"  FAIL ({len(auth_errors)} issue(s))")
 
-    print("[3/6]Running static SQL injection safety checks...")
+    print("[3/7]Running static SQL injection safety checks...")
     sql_errors = check_sql_safety()
     all_errors.extend(sql_errors)
     print("  PASS" if not sql_errors else f"  FAIL ({len(sql_errors)} issue(s))")
 
-    print("[4/6]Checking that FLASK_SECRET_KEY is mandatory...")
+    print("[4/7]Checking that FLASK_SECRET_KEY is mandatory...")
     key_errors = check_secret_key_required()
     all_errors.extend(key_errors)
     print("  PASS" if not key_errors else f"  FAIL ({len(key_errors)} issue(s))")
 
-    print("[5/6] Checking first-admin bootstrap and absence of default credentials...")
+    print("[5/7]Checking first-admin bootstrap and absence of default credentials...")
     bootstrap_errors = check_admin_bootstrap(app)
     all_errors.extend(bootstrap_errors)
     print("  PASS" if not bootstrap_errors else f"  FAIL ({len(bootstrap_errors)} issue(s))")
 
-    print("[6/6]Checking live database endpoints (if PostgreSQL is running)...")
+    print("[6/7] Checking login on read pages and role limits on exports...")
+    access_errors = check_read_access(app)
+    all_errors.extend(access_errors)
+    print("  PASS" if not access_errors else f"  FAIL ({len(access_errors)} issue(s))")
+
+    print("[7/7] Checking live database endpoints (if PostgreSQL is running)...")
     live_errors, live_msg = check_live_db_endpoints(app)
     all_errors.extend(live_errors)
     print(f"  {live_msg}")
