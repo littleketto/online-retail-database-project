@@ -1,28 +1,83 @@
 {% extends "base.html" %}
 
-{% block title %}CSV Data Export{% endblock %}
+{% block title %}Data Export Center (CSV & JSON){% endblock %}
 
 {% block content %}
-<div class="mb-4">
-    <h1 class="h3 mb-1"><i class="bi bi-file-earmark-spreadsheet me-2"></i>CSV Data Export</h1>
-    <p class="text-muted mb-0">Download any of the 8 main database tables as a UTF-8 CSV file.</p>
+<div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-4">
+    <div>
+        <h1 class="h3 mb-1">
+            <i class="bi bi-cloud-download me-2"></i>Data Export Center
+        </h1>
+        <p class="text-muted mb-0">
+            Download any of the {{ tables|length }} database tables ({{ "{:,}".format(total_rows) }} total rows)
+            as UTF-8 <strong>CSV</strong> or <strong>JSON</strong>, with optional filters.
+        </p>
+    </div>
 </div>
 
 <div class="row g-3">
     {% for tbl in tables %}
-    <div class="col-sm-6 col-lg-3">
-        <div class="card shadow-sm border-0 h-100">
+    <div class="col-md-6 col-lg-4">
+        <div class="card card-shadow h-100">
             <div class="card-body d-flex flex-column justify-content-between">
                 <div>
-                    <h2 class="h5 mb-1">{{ tbl.label }}</h2>
+                    <div class="d-flex justify-content-between align-items-start mb-2">
+                        <h2 class="h5 mb-0">
+                            <i class="bi {{ tbl.icon }} me-1 text-primary"></i>{{ tbl.label }}
+                        </h2>
+                        <span class="badge text-bg-light border">
+                            {{ "{:,}".format(tbl.row_count) }} row{{ "" if tbl.row_count == 1 else "s" }}
+                        </span>
+                    </div>
                     <p class="text-muted small mb-3">
-                        <code>{{ tbl.name }}</code> &middot; {{ tbl.row_count }} row(s)
+                        <code>{{ tbl.name }}</code> &middot; {{ tbl.column_count }} columns
                     </p>
                 </div>
-                <a href="{{ url_for('export.export_table_csv', table_name=tbl.name) }}"
-                   class="btn btn-outline-primary btn-sm w-100">
-                    <i class="bi bi-download me-1"></i>Download CSV
-                </a>
+
+                <form method="get" class="mt-auto">
+                    <div class="row g-2 mb-3">
+                        <div class="col-12">
+                            <input type="search" name="q" class="form-control form-control-sm"
+                                   placeholder="Optional search filter..."
+                                   aria-label="Filter {{ tbl.label }}">
+                        </div>
+                        {% if tbl.status_options %}
+                        <div class="col-7">
+                            <select name="status" class="form-select form-select-sm"
+                                    aria-label="Filter {{ tbl.label }} by status">
+                                <option value="">All statuses</option>
+                                {% for opt in tbl.status_options %}
+                                <option value="{{ opt }}">{{ opt|capitalize if opt in ('true', 'false') else opt }}</option>
+                                {% endfor %}
+                            </select>
+                        </div>
+                        <div class="col-5">
+                            <input type="number" name="limit" min="1" max="50000"
+                                   class="form-control form-control-sm" placeholder="Max rows"
+                                   aria-label="Row limit for {{ tbl.label }}">
+                        </div>
+                        {% else %}
+                        <div class="col-12">
+                            <input type="number" name="limit" min="1" max="50000"
+                                   class="form-control form-control-sm" placeholder="Optional max rows (e.g. 500)"
+                                   aria-label="Row limit for {{ tbl.label }}">
+                        </div>
+                        {% endif %}
+                    </div>
+
+                    <div class="d-flex gap-2">
+                        <button type="submit"
+                                formaction="{{ url_for('export.export_table_csv', table_name=tbl.name) }}"
+                                class="btn btn-outline-primary btn-sm flex-fill">
+                            <i class="bi bi-filetype-csv me-1"></i>CSV
+                        </button>
+                        <button type="submit"
+                                formaction="{{ url_for('export.export_table_json', table_name=tbl.name) }}"
+                                class="btn btn-outline-success btn-sm flex-fill">
+                            <i class="bi bi-filetype-json me-1"></i>JSON
+                        </button>
+                    </div>
+                </form>
             </div>
         </div>
     </div>

@@ -1,7 +1,13 @@
 {# Owner: Emirhan Ulu (ulue23) #}
 {% if export_table is defined and export_table %}
-<a href="{{ url_for('export.export_table_csv', table_name=export_table) }}"
-   class="btn btn-outline-success">
-    <i class="bi bi-download me-1"></i>Export CSV
-</a>
+<div class="btn-group" role="group" aria-label="Export {{ export_table }}">
+    <a href="{{ url_for('export.export_table_csv', table_name=export_table) }}"
+       class="btn btn-outline-success">
+        <i class="bi bi-filetype-csv me-1"></i>CSV
+    </a>
+    <a href="{{ url_for('export.export_table_json', table_name=export_table) }}"
+       class="btn btn-outline-success" title="Export JSON">
+        <i class="bi bi-filetype-json me-1"></i>JSON
+    </a>
+</div>
 {% endif %}
