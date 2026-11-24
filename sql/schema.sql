@@ -134,6 +134,19 @@ CREATE TABLE IF NOT EXISTS audit_logs (
     details     TEXT
 );
 
+-- Extra Table: product_images (PostgreSQL BYTEA BLOB storage for product images)
+
+CREATE TABLE IF NOT EXISTS product_images (
+    image_id    SERIAL PRIMARY KEY,
+    product_id  INTEGER      NOT NULL UNIQUE REFERENCES products(product_id) ON DELETE CASCADE,
+    filename    VARCHAR(255) NOT NULL,
+    mime_type   VARCHAR(50)  NOT NULL
+                CHECK (mime_type IN ('image/png', 'image/jpeg', 'image/webp')),
+    file_size   INTEGER      NOT NULL CHECK (file_size > 0 AND file_size <= 5242880),
+    image_data  BYTEA        NOT NULL,
+    uploaded_at TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
 -- =========================================================
 -- Indexes for Foreign Keys & Common Query Patterns
 -- =========================================================
@@ -161,3 +174,5 @@ CREATE INDEX IF NOT EXISTS idx_payments_date           ON payments (payment_date
 
 CREATE INDEX IF NOT EXISTS idx_audit_logs_table_name   ON audit_logs (table_name);
 CREATE INDEX IF NOT EXISTS idx_audit_logs_changed_at   ON audit_logs (changed_at);
+
+CREATE INDEX IF NOT EXISTS idx_product_images_product_id ON product_images (product_id);
