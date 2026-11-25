@@ -38,7 +38,8 @@ class Config:
     """Application and PostgreSQL database configuration."""
 
     SECRET_KEY = _require_secret_key()
-    DEBUG = os.getenv("FLASK_DEBUG", "True").lower() in ("true", "1", "yes")
+    # Off unless explicitly enabled: the Werkzeug debugger exposes source code and a console.
+    DEBUG = os.getenv("FLASK_DEBUG", "False").strip().lower() in ("true", "1", "yes")
 
     # PostgreSQL Connection Settings
     DB_HOST = os.getenv("POSTGRES_HOST", "localhost")

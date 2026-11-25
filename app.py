@@ -1,7 +1,7 @@
 import atexit
 import os
 
-from flask import Flask, jsonify
+from flask import Flask, jsonify, render_template
 
 from config import Config
 from db import close_pool
@@ -41,6 +41,19 @@ def register_blueprints(app: Flask) -> None:
                 raise
 
 
+def register_error_handlers(app: Flask) -> None:
+    """Serve error pages that reveal nothing about the code or the server."""
+
+    @app.errorhandler(404)
+    def not_found(error):
+        return render_template("errors/404.html"), 404
+
+    @app.errorhandler(500)
+    def internal_error(error):
+        # Flask has already logged the traceback; never pass the error to the template.
+        return render_template("errors/500.html"), 500
+
+
 def create_app(config_class=Config) -> Flask:
     """Create and configure the Flask application instance."""
     app = Flask(__name__)
@@ -50,6 +63,7 @@ def create_app(config_class=Config) -> Flask:
     atexit.register(close_pool)
 
     register_blueprints(app)
+    register_error_handlers(app)
 
     if not any(rule.rule == "/" for rule in app.url_map.iter_rules()):
         @app.route("/")

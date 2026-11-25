@@ -489,6 +489,74 @@ def check_read_access(app) -> list:
     return errors
 
 
+def check_debug_default() -> list:
+    """Verify DEBUG is False unless FLASK_DEBUG explicitly enables it."""
+    errors = []
+    # Skip .env, which may set FLASK_DEBUG and hide the real default.
+    code = (
+        "import dotenv; dotenv.load_dotenv = lambda *args, **kwargs: False; "
+        "from config import Config; print(Config.DEBUG)"
+    )
+    base_env = {key: value for key, value in os.environ.items() if key != "FLASK_DEBUG"}
+    cases = [(None, "False")]
+    cases += [(value, "False") for value in ("", "False", "0", "no", "unexpected")]
+    cases += [(value, "True") for value in ("True", "1", "yes")]
+    for value, expected in cases:
+        env = base_env if value is None else {**base_env, "FLASK_DEBUG": value}
+        result = subprocess.run(
+            [sys.executable, "-c", code], cwd=ROOT_DIR, env=env, capture_output=True, text=True
+        )
+        if result.returncode != 0 or result.stdout.strip() != expected:
+            errors.append(
+                f"FLASK_DEBUG={value!r}: expected DEBUG={expected}, "
+                f"got {result.stdout.strip() or result.stderr.strip()!r}"
+            )
+
+    env_example = (ROOT_DIR / ".env.example").read_text(encoding="utf-8")
+    if "FLASK_DEBUG=False" not in env_example.splitlines():
+        errors.append(".env.example does not set FLASK_DEBUG=False.")
+    return errors
+
+
+def check_error_pages() -> list:
+    """Verify 404 and 500 responses use the custom pages and leak no internals."""
+    errors = []
+    # A separate app: TESTING and DEBUG would re-raise the exception instead of rendering 500.
+    app = create_app()
+    app.config.update(TESTING=False, DEBUG=False)
+    marker = "internal-detail-marker"
+
+    @app.route("/_verify_crash")
+    def crash():
+        raise RuntimeError(marker)
+
+    def expect_page(client, url, status, heading):
+        resp = client.get(url)
+        html = resp.get_data(as_text=True)
+        if resp.status_code != status or heading not in html:
+            errors.append(f"GET {url} did not show the custom {status} page ({resp.status_code}).")
+        for leak in (marker, "Traceback", "RuntimeError", ".py", str(ROOT_DIR)):
+            if leak in html:
+                errors.append(f"The {status} page for {url} exposes {leak!r}.")
+
+    users = FakeUsersTable()
+    with users.patched():
+        client = app.test_client()
+        open_session(client, users.add("error_viewer", "viewer"))
+        expect_page(client, "/no-such-page", 404, "404 — Page Not Found")
+        # /console belongs to the Werkzeug debugger and must not exist.
+        expect_page(client, "/console", 404, "404 — Page Not Found")
+        # Static files are public, so anonymous visitors can reach the 404 page as well.
+        expect_page(app.test_client(), "/static/no-such-file", 404, "404 — Page Not Found")
+
+        with patch.object(app.logger, "error") as log_error:
+            expect_page(client, "/_verify_crash", 500, "500 — Something Went Wrong")
+        if not log_error.called:
+            errors.append("The exception behind the 500 page was not logged.")
+
+    return errors
+
+
 def _node_mentions_request(node: ast.AST) -> bool:
     for child in ast.walk(node):
         if isinstance(child, ast.Name) and child.id == "request":
@@ -586,47 +654,57 @@ def main() -> int:
 
     all_errors = []
 
-    print("[1/9]Checking blueprint and CRUD route registration...")
+    print("[1/11]Checking blueprint and CRUD route registration...")
     bp_errors = check_blueprints_and_routes(app)
     all_errors.extend(bp_errors)
     print("  PASS" if not bp_errors else f"  FAIL ({len(bp_errors)} issue(s))")
 
-    print("[2/9]Checking /health, /login, and /logout session flow...")
+    print("[2/11]Checking /health, /login, and /logout session flow...")
     auth_errors = check_auth_and_health(app)
     all_errors.extend(auth_errors)
     print("  PASS" if not auth_errors else f"  FAIL ({len(auth_errors)} issue(s))")
 
-    print("[3/9]Running static SQL injection safety checks...")
+    print("[3/11]Running static SQL injection safety checks...")
     sql_errors = check_sql_safety()
     all_errors.extend(sql_errors)
     print("  PASS" if not sql_errors else f"  FAIL ({len(sql_errors)} issue(s))")
 
-    print("[4/9]Checking that FLASK_SECRET_KEY is mandatory...")
+    print("[4/11]Checking that FLASK_SECRET_KEY is mandatory...")
     key_errors = check_secret_key_required()
     all_errors.extend(key_errors)
     print("  PASS" if not key_errors else f"  FAIL ({len(key_errors)} issue(s))")
 
-    print("[5/9]Checking first-admin bootstrap and absence of default credentials...")
+    print("[5/11]Checking first-admin bootstrap and absence of default credentials...")
     bootstrap_errors = check_admin_bootstrap(app)
     all_errors.extend(bootstrap_errors)
     print("  PASS" if not bootstrap_errors else f"  FAIL ({len(bootstrap_errors)} issue(s))")
 
-    print("[6/9] Checking login on read pages and role limits on exports...")
+    print("[6/11] Checking login on read pages and role limits on exports...")
     access_errors = check_read_access(app)
     all_errors.extend(access_errors)
     print("  PASS" if not access_errors else f"  FAIL ({len(access_errors)} issue(s))")
 
-    print("[7/9] Checking reserved and duplicate usernames on registration...")
+    print("[7/11] Checking reserved and duplicate usernames on registration...")
     register_errors = check_registration(app)
     all_errors.extend(register_errors)
     print("  PASS" if not register_errors else f"  FAIL ({len(register_errors)} issue(s))")
 
-    print("[8/9] Checking that open sessions follow role, deletion and password changes...")
+    print("[8/11] Checking that open sessions follow role, deletion and password changes...")
     session_errors = check_session_revocation(app)
     all_errors.extend(session_errors)
     print("  PASS" if not session_errors else f"  FAIL ({len(session_errors)} issue(s))")
 
-    print("[9/9] Checking live database endpoints (if PostgreSQL is running)...")
+    print("[9/11] Checking that debug mode is off by default...")
+    debug_errors = check_debug_default()
+    all_errors.extend(debug_errors)
+    print("  PASS" if not debug_errors else f"  FAIL ({len(debug_errors)} issue(s))")
+
+    print("[10/11] Checking the custom 404 and 500 pages...")
+    page_errors = check_error_pages()
+    all_errors.extend(page_errors)
+    print("  PASS" if not page_errors else f"  FAIL ({len(page_errors)} issue(s))")
+
+    print("[11/11] Checking live database endpoints (if PostgreSQL is running)...")
     live_errors, live_msg = check_live_db_endpoints(app)
     all_errors.extend(live_errors)
     print(f"  {live_msg}")
