@@ -6,6 +6,7 @@ from urllib.parse import urlparse
 import click
 from flask import (
     Blueprint,
+    current_app,
     flash,
     redirect,
     render_template,
@@ -46,6 +47,8 @@ RESERVED_USERNAMES = {
 PUBLIC_ENDPOINTS = {"static", "health", "auth.login", "auth.logout", "auth.register"}
 # Require a session, but are open to every role (viewers may change their own password).
 ALL_ROLES_ENDPOINTS = {"auth.profile"}
+# The users table is unreachable, or sql/schema.sql has not been (re)applied.
+USER_DB_ERRORS = (errors.UndefinedTable, errors.UndefinedColumn, psycopg2.OperationalError)
 
 
 # ---------------------------------------------------------------------------
@@ -53,8 +56,12 @@ ALL_ROLES_ENDPOINTS = {"auth.profile"}
 # ---------------------------------------------------------------------------
 
 GET_USER_BY_USERNAME_SQL = (
-    "SELECT user_id, username, email, password_hash, role, created_at "
+    "SELECT user_id, username, email, password_hash, role, created_at, session_version "
     "FROM users WHERE LOWER(username) = LOWER(%s)"
+)
+
+GET_SESSION_USER_SQL = (
+    "SELECT user_id, username, role, session_version FROM users WHERE user_id = %s"
 )
 
 GET_USER_BY_ID_SQL = (
@@ -65,11 +72,13 @@ GET_USER_BY_ID_SQL = (
 INSERT_USER_SQL = (
     "INSERT INTO users (username, email, password_hash, role) "
     "VALUES (%(username)s, %(email)s, %(password_hash)s, %(role)s) "
-    "RETURNING user_id, username, email, role, created_at"
+    "RETURNING user_id, username, email, role, created_at, session_version"
 )
 
+# Incrementing session_version invalidates every session opened with the old password.
 UPDATE_USER_PASSWORD_SQL = (
-    "UPDATE users SET password_hash = %s WHERE user_id = %s"
+    "UPDATE users SET password_hash = %s, session_version = session_version + 1 "
+    "WHERE user_id = %s RETURNING user_id, session_version"
 )
 
 LIST_USERS_SQL = (
@@ -92,13 +101,25 @@ def _is_safe_redirect_url(target: str) -> bool:
     return not parsed.scheme and not parsed.netloc and target.startswith("/")
 
 
-def _set_user_session(username: str, user_id: int, role: str) -> None:
+def _set_user_session(username: str, user_id: int, role: str, session_version: int) -> None:
     """Store authenticated user details in Flask session."""
     session.clear()
     session["admin_logged_in"] = True
     session["admin_username"] = username
     session["user_role"] = role
     session["user_id"] = user_id
+    session["session_version"] = session_version
+
+
+def _load_session_user():
+    """Return the current users row behind the session, or None if the session is stale."""
+    user_id = session.get("user_id")
+    if user_id is None:
+        return None
+    user = fetch_one(GET_SESSION_USER_SQL, (user_id,))
+    if user is None or user["session_version"] != session.get("session_version"):
+        return None
+    return user
 
 
 @auth_bp.cli.command("create-admin")
@@ -144,8 +165,10 @@ def create_admin():
             "That username or its @retail.local email is already registered; "
             "choose a different ADMIN_USERNAME."
         )
-    except errors.UndefinedTable:
-        raise click.ClickException("Database tables are missing; apply sql/schema.sql first.")
+    except (errors.UndefinedTable, errors.UndefinedColumn):
+        raise click.ClickException(
+            "Database tables are missing or outdated; apply sql/schema.sql first."
+        )
     except psycopg2.OperationalError as exc:
         raise click.ClickException(f"Cannot reach PostgreSQL: {exc}")
 
@@ -207,15 +230,32 @@ def inject_role_helpers():
 
 @auth_bp.before_app_request
 def enforce_rbac():
-    """Deny anonymous access by default, then enforce viewer and staff role permissions."""
+    """Deny anonymous and stale sessions, then enforce viewer and staff role permissions.
+
+    The session cookie only says who the user is. The account and its role are read from
+    the database on every request, so demotions and deletions apply immediately.
+    """
     endpoint = request.endpoint or ""
     if endpoint in PUBLIC_ENDPOINTS:
         return None
 
-    if not session.get("admin_logged_in"):
+    user = None
+    message = "Please log in to access that page."
+    if session.get("admin_logged_in"):
+        try:
+            user = _load_session_user()
+        except USER_DB_ERRORS:
+            # Fail closed, but keep the session: it may still be valid once the database is back.
+            current_app.logger.exception("Could not verify the session against the users table")
+            return "Service unavailable: your session cannot be verified right now.", 503
+        if user is None:
+            session.clear()
+            message = "Your session is no longer valid. Please log in again."
+
+    if user is None:
         # Unmatched URLs (e.g. the browser's /favicon.ico) should not queue a message.
         if endpoint:
-            flash("Please log in to access that page.", "warning")
+            flash(message, "warning")
         # The login redirect is a GET, so do not send users back to a POST-only URL.
         accepts_get = request.method == "GET" or (
             request.url_rule is not None and "GET" in request.url_rule.methods
@@ -223,10 +263,14 @@ def enforce_rbac():
         next_url = request.full_path.rstrip("?") if accepts_get else None
         return redirect(url_for("auth.login", next=next_url))
 
+    role = user["role"]
+    # Write only on change, so ordinary responses do not re-send the session cookie.
+    if session.get("user_role") != role:
+        session["user_role"] = role
+
     if endpoint in ALL_ROLES_ENDPOINTS:
         return None
 
-    role = session.get("user_role", "admin")
     path = request.path.rstrip("/")
 
     if role == "viewer":
@@ -266,7 +310,7 @@ def login():
 
         try:
             db_user = fetch_one(GET_USER_BY_USERNAME_SQL, (username,))
-        except (errors.UndefinedTable, psycopg2.OperationalError):
+        except USER_DB_ERRORS:
             flash("Login is unavailable because the user database cannot be reached.", "danger")
             return render_template("auth/login.html", username=username, next_url=next_url), 503
 
@@ -275,6 +319,7 @@ def login():
                 db_user["username"],
                 user_id=db_user["user_id"],
                 role=db_user["role"],
+                session_version=db_user["session_version"],
             )
             flash(f"Welcome back, {db_user['username']}.", "success")
             if _is_safe_redirect_url(next_url):
@@ -315,7 +360,7 @@ def register():
             try:
                 if fetch_one(GET_USER_BY_USERNAME_SQL, (username,)) is not None:
                     form_errors["username"] = "That username or email is already registered."
-            except (errors.UndefinedTable, psycopg2.OperationalError):
+            except USER_DB_ERRORS:
                 flash("Registration is unavailable because the user database cannot be reached.", "danger")
                 return render_template(
                     "auth/register.html",
@@ -339,6 +384,7 @@ def register():
                     created["username"],
                     user_id=created["user_id"],
                     role=created["role"],
+                    session_version=created["session_version"],
                 )
                 flash(f"Account created! Welcome, {created['username']}.", "success")
                 return redirect("/")
@@ -389,11 +435,15 @@ def profile():
             form_errors["confirm_password"] = "New passwords do not match."
 
         if not form_errors:
-            execute_query(
+            updated = execute_query(
                 UPDATE_USER_PASSWORD_SQL,
                 (generate_password_hash(new_password), user["user_id"]),
+                returning=True,
             )
-            flash("Your password has been updated.", "success")
+            if updated is not None:  # None: the account was deleted during this request.
+                # Keep this session signed in; all others still carry the old version.
+                session["session_version"] = updated["session_version"]
+                flash("Your password has been updated. Other sessions were signed out.", "success")
             return redirect(url_for("auth.profile"))
 
         return render_template("auth/profile.html", user=user, errors=form_errors), 400

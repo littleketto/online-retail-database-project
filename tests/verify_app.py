@@ -110,9 +110,44 @@ class FakeUsersTable:
         if query == auth.GET_USER_BY_USERNAME_SQL:
             name = params[0].lower()
             return next((row for row in self.rows if row["username"].lower() == name), None)
+        if query in (auth.GET_SESSION_USER_SQL, auth.GET_USER_BY_ID_SQL):
+            return next((dict(row) for row in self.rows if row["user_id"] == params[0]), None)
         raise AssertionError(f"Unexpected query: {query}")
 
+    def fetch_all(self, query, params=None):
+        if query != auth.LIST_USERS_SQL:
+            raise AssertionError(f"Unexpected query: {query}")
+        return [dict(row) for row in self.rows]
+
+    def add(self, username, role, password=None):
+        """Insert a user directly, bypassing /register and create-admin."""
+        row = {
+            "user_id": len(self.rows) + 1,
+            "username": username,
+            "email": f"{username}@example.com",
+            "password_hash": auth.generate_password_hash(password) if password else "",
+            "role": role,
+            "session_version": 1,
+        }
+        self.rows.append(row)
+        return row
+
     def execute_query(self, query, params=None, returning=False):
+        if query in (auth.UPDATE_USER_PASSWORD_SQL, auth.UPDATE_USER_ROLE_SQL):
+            value, user_id = params
+            row = next((row for row in self.rows if row["user_id"] == user_id), None)
+            if row is None:
+                return None if returning else 0
+            if query == auth.UPDATE_USER_ROLE_SQL:
+                row["role"] = value
+            else:
+                row["password_hash"] = value
+                row["session_version"] += 1
+            return dict(row) if returning else 1
+        if query == auth.DELETE_USER_SQL:
+            before = len(self.rows)
+            self.rows[:] = [row for row in self.rows if row["user_id"] != params[0]]
+            return before - len(self.rows)
         if query != auth.INSERT_USER_SQL:
             raise AssertionError(f"Unexpected query: {query}")
         # Mirrors uq_users_lower_username and the UNIQUE constraint on email.
@@ -122,12 +157,27 @@ class FakeUsersTable:
                 or existing.get("email") == params["email"]
             ):
                 raise psycopg2.errors.UniqueViolation("duplicate key")
-        row = {"user_id": len(self.rows) + 1, **params}
+        row = {"user_id": len(self.rows) + 1, "session_version": 1, **params}
         self.rows.append(row)
         return row
 
     def patched(self):
-        return patch.multiple(auth, fetch_one=self.fetch_one, execute_query=self.execute_query)
+        return patch.multiple(
+            auth,
+            fetch_one=self.fetch_one,
+            fetch_all=self.fetch_all,
+            execute_query=self.execute_query,
+        )
+
+
+def open_session(client, user) -> None:
+    """Give the test client the session cookie that a login as this user would set."""
+    with client.session_transaction() as sess:
+        sess["admin_logged_in"] = True
+        sess["admin_username"] = user["username"]
+        sess["user_role"] = user["role"]
+        sess["user_id"] = user["user_id"]
+        sess["session_version"] = user["session_version"]
 
 
 def check_admin_bootstrap(app) -> list:
@@ -251,14 +301,7 @@ def check_auth_and_health(app) -> list:
     client = app.test_client()
     password = secrets.token_urlsafe(16)
     users = FakeUsersTable()
-    users.rows.append(
-        {
-            "user_id": 1,
-            "username": "admin",
-            "password_hash": auth.generate_password_hash(password),
-            "role": "admin",
-        }
-    )
+    users.add("admin", "admin", password)
 
     resp = client.get("/health")
     if resp.status_code != 200 or resp.get_json() != {"status": "ok"}:
@@ -300,6 +343,106 @@ def check_auth_and_health(app) -> list:
     return errors
 
 
+def check_session_revocation(app) -> list:
+    """Verify demotion, deletion and password changes take effect on already open sessions."""
+    errors = []
+    old_password = secrets.token_urlsafe(16)
+    new_password = secrets.token_urlsafe(16)
+    users = FakeUsersTable()
+    boss = users.add("boss", "admin", old_password)
+    target = users.add("target", "admin", old_password)
+
+    def login(name, secret):
+        client = app.test_client()
+        resp = client.post("/login", data={"username": name, "password": secret})
+        if resp.status_code != 302:
+            errors.append(f"Login as '{name}' failed ({resp.status_code}).")
+        return client
+
+    def expect_status(client, url, expected, case):
+        status = client.get(url).status_code
+        if status != expected:
+            errors.append(f"{case}: GET {url} expected {expected}, got {status}.")
+
+    def expect_revoked(client, url, case):
+        resp = client.get(url)
+        if resp.status_code != 302 or not resp.location.startswith("/login"):
+            errors.append(f"{case}: GET {url} was not sent to /login ({resp.status_code}).")
+        with client.session_transaction() as sess:
+            if "admin_logged_in" in sess or "user_id" in sess:
+                errors.append(f"{case}: the stale session was not cleared.")
+
+    with users.patched():
+        boss_client = login("boss", old_password)
+        target_client = login("target", old_password)
+        expect_status(target_client, "/users", 200, "Admin before demotion")
+
+        # Demotion: the old cookie still says admin, but the database role must win.
+        role_url = f"/users/{target['user_id']}/role"
+        boss_client.post(role_url, data={"role": "viewer"})
+        if target["role"] != "viewer":
+            errors.append("The admin could not demote another admin.")
+        expect_status(target_client, "/users", 403, "Demoted admin")
+        with target_client.session_transaction() as sess:
+            if sess.get("user_role") != "viewer":
+                errors.append("The session role was not refreshed after the demotion.")
+        target_client.post(role_url, data={"role": "admin"})
+        if target["role"] != "viewer":
+            errors.append("A demoted admin restored their own admin role.")
+
+        # Promotion applies to the open session as well.
+        boss_client.post(role_url, data={"role": "admin"})
+        expect_status(target_client, "/users", 200, "Re-promoted admin")
+
+        # Password change: only the session that made the change survives.
+        other_client = login("target", old_password)
+        form = {
+            "current_password": "wrong-password",
+            "new_password": new_password,
+            "confirm_password": new_password,
+        }
+        target_client.post("/profile", data=form)
+        expect_status(other_client, "/users", 200, "Other session after a rejected change")
+        resp = target_client.post("/profile", data={**form, "current_password": old_password})
+        if resp.status_code != 302 or target["session_version"] != 2:
+            errors.append(f"The password change failed ({resp.status_code}).")
+        expect_status(target_client, "/users", 200, "Session that changed the password")
+        expect_revoked(other_client, "/users", "Other session after a password change")
+        expect_status(boss_client, "/users", 200, "Another user after a password change")
+        expect_status(login("target", new_password), "/users", 200, "Login with the new password")
+
+        # Cookies issued before session_version existed must not be trusted.
+        legacy_client = app.test_client()
+        open_session(legacy_client, boss)
+        with legacy_client.session_transaction() as sess:
+            del sess["session_version"]
+        expect_revoked(legacy_client, "/users", "Session without a version")
+
+        # An unreachable database must not let a session through.
+        with patch.object(auth, "fetch_one", side_effect=psycopg2.OperationalError("down")):
+            with patch.object(app.logger, "exception"):
+                expect_status(target_client, "/users", 503, "Unreachable database")
+        expect_status(target_client, "/users", 200, "Database reachable again")
+
+        # Deletion.
+        boss_client.post(f"/users/{target['user_id']}/delete")
+        if target in users.rows:
+            errors.append("The admin could not delete another user.")
+        expect_revoked(target_client, "/users", "Deleted user")
+
+    # The fake table increments the version itself, so check the real statement too.
+    if "session_version = session_version + 1" not in auth.UPDATE_USER_PASSWORD_SQL:
+        errors.append("The password UPDATE does not increment session_version.")
+    schema = (ROOT_DIR / "sql" / "schema.sql").read_text(encoding="utf-8")
+    alter_sql = (
+        "ALTER TABLE users ADD COLUMN IF NOT EXISTS session_version INTEGER NOT NULL DEFAULT 1;"
+    )
+    if alter_sql not in schema.splitlines():
+        errors.append("sql/schema.sql does not add session_version to existing users tables.")
+
+    return errors
+
+
 def check_read_access(app) -> list:
     """Verify reads need a login and bulk exports need the admin or staff role."""
     errors = []
@@ -327,12 +470,11 @@ def check_read_access(app) -> list:
     fake_db = patch.multiple(
         export, fetch_all=lambda *args: [], fetch_one=lambda *args: {"cnt": 0}
     )
-    with fake_db:
+    users = FakeUsersTable()
+    with fake_db, users.patched():
         for role, expected in (("viewer", 403), ("staff", 200), ("admin", 200)):
             client = app.test_client()
-            with client.session_transaction() as sess:
-                sess["admin_logged_in"] = True
-                sess["user_role"] = role
+            open_session(client, users.add(f"{role}_user", role))
             for url in export_paths:
                 status = client.get(url).status_code
                 if status != expected:
@@ -410,11 +552,16 @@ def check_live_db_endpoints(app) -> tuple:
         return [], f"Skipped live DB checks (PostgreSQL not reachable: {exc})"
 
     errors = []
+    try:
+        fetch_one(auth.GET_SESSION_USER_SQL, (0,))
+    except psycopg2.Error as exc:
+        errors.append(f"Live users table is outdated, re-apply sql/schema.sql: {exc}")
+
     client = app.test_client()
     # Without a session every endpoint redirects to /login, which would pass as a 200.
-    with client.session_transaction() as sess:
-        sess["admin_logged_in"] = True
-        sess["user_role"] = "admin"
+    # The account is fake, so no user has to be created in the real database.
+    users = FakeUsersTable()
+    open_session(client, users.add("verify_admin", "admin"))
 
     endpoints = [
         "/",
@@ -424,10 +571,11 @@ def check_live_db_endpoints(app) -> tuple:
         "/export/customers.csv",
     ] + [f"/{entity}/" for entity in MAIN_ENTITIES]
 
-    for ep in endpoints:
-        resp = client.get(ep, follow_redirects=True)
-        if resp.status_code != 200:
-            errors.append(f"Live GET {ep} returned {resp.status_code}")
+    with users.patched():
+        for ep in endpoints:
+            resp = client.get(ep, follow_redirects=True)
+            if resp.status_code != 200:
+                errors.append(f"Live GET {ep} returned {resp.status_code}")
 
     return errors, f"Verified {len(endpoints)} live endpoints against PostgreSQL."
 
@@ -438,42 +586,47 @@ def main() -> int:
 
     all_errors = []
 
-    print("[1/8]Checking blueprint and CRUD route registration...")
+    print("[1/9]Checking blueprint and CRUD route registration...")
     bp_errors = check_blueprints_and_routes(app)
     all_errors.extend(bp_errors)
     print("  PASS" if not bp_errors else f"  FAIL ({len(bp_errors)} issue(s))")
 
-    print("[2/8]Checking /health, /login, and /logout session flow...")
+    print("[2/9]Checking /health, /login, and /logout session flow...")
     auth_errors = check_auth_and_health(app)
     all_errors.extend(auth_errors)
     print("  PASS" if not auth_errors else f"  FAIL ({len(auth_errors)} issue(s))")
 
-    print("[3/8]Running static SQL injection safety checks...")
+    print("[3/9]Running static SQL injection safety checks...")
     sql_errors = check_sql_safety()
     all_errors.extend(sql_errors)
     print("  PASS" if not sql_errors else f"  FAIL ({len(sql_errors)} issue(s))")
 
-    print("[4/8]Checking that FLASK_SECRET_KEY is mandatory...")
+    print("[4/9]Checking that FLASK_SECRET_KEY is mandatory...")
     key_errors = check_secret_key_required()
     all_errors.extend(key_errors)
     print("  PASS" if not key_errors else f"  FAIL ({len(key_errors)} issue(s))")
 
-    print("[5/8]Checking first-admin bootstrap and absence of default credentials...")
+    print("[5/9]Checking first-admin bootstrap and absence of default credentials...")
     bootstrap_errors = check_admin_bootstrap(app)
     all_errors.extend(bootstrap_errors)
     print("  PASS" if not bootstrap_errors else f"  FAIL ({len(bootstrap_errors)} issue(s))")
 
-    print("[6/8] Checking login on read pages and role limits on exports...")
+    print("[6/9] Checking login on read pages and role limits on exports...")
     access_errors = check_read_access(app)
     all_errors.extend(access_errors)
     print("  PASS" if not access_errors else f"  FAIL ({len(access_errors)} issue(s))")
 
-    print("[7/8] Checking reserved and duplicate usernames on registration...")
+    print("[7/9] Checking reserved and duplicate usernames on registration...")
     register_errors = check_registration(app)
     all_errors.extend(register_errors)
     print("  PASS" if not register_errors else f"  FAIL ({len(register_errors)} issue(s))")
 
-    print("[8/8] Checking live database endpoints (if PostgreSQL is running)...")
+    print("[8/9] Checking that open sessions follow role, deletion and password changes...")
+    session_errors = check_session_revocation(app)
+    all_errors.extend(session_errors)
+    print("  PASS" if not session_errors else f"  FAIL ({len(session_errors)} issue(s))")
+
+    print("[9/9] Checking live database endpoints (if PostgreSQL is running)...")
     live_errors, live_msg = check_live_db_endpoints(app)
     all_errors.extend(live_errors)
     print(f"  {live_msg}")

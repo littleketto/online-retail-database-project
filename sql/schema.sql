@@ -156,8 +156,12 @@ CREATE TABLE IF NOT EXISTS users (
     password_hash  VARCHAR(255) NOT NULL,
     role           VARCHAR(20)  NOT NULL DEFAULT 'staff'
                    CHECK (role IN ('admin', 'staff', 'viewer')),
-    created_at     TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP
+    created_at     TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    session_version INTEGER     NOT NULL DEFAULT 1
 );
+
+-- Upgrade tables created before session_version existed. Incrementing it ends a user's open sessions.
+ALTER TABLE users ADD COLUMN IF NOT EXISTS session_version INTEGER NOT NULL DEFAULT 1;
 
 -- =========================================================
 -- Indexes for Foreign Keys & Common Query Patterns
