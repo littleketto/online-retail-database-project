@@ -4,7 +4,8 @@ from math import ceil
 import os
 import uuid
 
-from flask import Blueprint, abort, current_app, flash, redirect, render_template, request, url_for
+from flask import Blueprint, Response, abort, current_app, flash, redirect, render_template, request, url_for
+import psycopg2
 from psycopg2 import errors
 from werkzeug.utils import secure_filename
 
@@ -41,10 +42,12 @@ COUNT_PRODUCTS_SQL = (
 LIST_PRODUCTS_SQL = (
     "SELECT p.product_id, p.category_id, p.supplier_id, p.stock_code, "
     "p.product_name, p.description, p.unit_price, p.stock_quantity, "
-    "p.image_filename, c.category_name, c.department, s.company_name AS supplier_name "
+    "p.image_filename, pi.file_size AS blob_size, pi.mime_type AS blob_mime, "
+    "c.category_name, c.department, s.company_name AS supplier_name "
     "FROM products p "
     "JOIN categories c ON c.category_id = p.category_id "
     "JOIN suppliers s ON s.supplier_id = p.supplier_id "
+    "LEFT JOIN product_images pi ON pi.product_id = p.product_id "
     "WHERE " + PRODUCT_FILTER + " "
     "ORDER BY p.product_name ASC, p.product_id ASC "
     "LIMIT %(limit)s OFFSET %(offset)s"
@@ -53,12 +56,30 @@ LIST_PRODUCTS_SQL = (
 GET_PRODUCT_SQL = (
     "SELECT p.product_id, p.category_id, p.supplier_id, p.stock_code, "
     "p.product_name, p.description, p.unit_price, p.stock_quantity, "
-    "p.image_filename, c.category_name, s.company_name AS supplier_name "
+    "p.image_filename, pi.file_size AS blob_size, pi.mime_type AS blob_mime, "
+    "c.category_name, s.company_name AS supplier_name "
     "FROM products p "
     "JOIN categories c ON c.category_id = p.category_id "
     "JOIN suppliers s ON s.supplier_id = p.supplier_id "
+    "LEFT JOIN product_images pi ON pi.product_id = p.product_id "
     "WHERE p.product_id = %s"
 )
+
+GET_PRODUCT_BLOB_SQL = (
+    "SELECT filename, mime_type, file_size, image_data "
+    "FROM product_images WHERE product_id = %s"
+)
+
+UPSERT_PRODUCT_BLOB_SQL = (
+    "INSERT INTO product_images (product_id, filename, mime_type, file_size, image_data) "
+    "VALUES (%(product_id)s, %(filename)s, %(mime_type)s, %(file_size)s, %(image_data)s) "
+    "ON CONFLICT (product_id) DO UPDATE SET "
+    "filename = EXCLUDED.filename, mime_type = EXCLUDED.mime_type, "
+    "file_size = EXCLUDED.file_size, image_data = EXCLUDED.image_data, "
+    "uploaded_at = CURRENT_TIMESTAMP"
+)
+
+DELETE_PRODUCT_BLOB_SQL = "DELETE FROM product_images WHERE product_id = %s"
 
 PRODUCT_STOCK_CODE_TAKEN_SQL = (
     "SELECT 1 AS taken FROM products "
@@ -163,9 +184,71 @@ def list_supplier_options() -> list:
     return fetch_all(LIST_SUPPLIER_OPTIONS_SQL)
 
 
+def get_product_blob(product_id: int):
+    """Fetch stored BYTEA image record for a product, or None."""
+    return fetch_one(GET_PRODUCT_BLOB_SQL, (product_id,))
+
+
+def save_product_blob(product_id: int, blob: dict) -> None:
+    """Insert or replace a product's binary image in PostgreSQL product_images."""
+    execute_query(
+        UPSERT_PRODUCT_BLOB_SQL,
+        {
+            "product_id": product_id,
+            "filename": blob["filename"],
+            "mime_type": blob["mime_type"],
+            "file_size": blob["file_size"],
+            "image_data": psycopg2.Binary(blob["image_data"]),
+        },
+    )
+
+
+def delete_product_blob(product_id: int) -> None:
+    """Remove any stored BYTEA image for the given product."""
+    execute_query(DELETE_PRODUCT_BLOB_SQL, (product_id,))
+
+
 # ---------------------------------------------------------------------------
-# Form validation
+# Form validation & BLOB image helpers
 # ---------------------------------------------------------------------------
+
+MIME_TYPES_BY_EXT = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+}
+MAX_BLOB_SIZE = 5 * 1024 * 1024
+
+
+def _read_uploaded_image_blob(uploaded_file):
+    """Read raw bytes and metadata from an uploaded image for PostgreSQL BYTEA storage."""
+    if not uploaded_file or not uploaded_file.filename:
+        return None
+
+    original_name = secure_filename(uploaded_file.filename)
+    if not original_name or not _is_allowed_image(original_name):
+        return None
+
+    _, ext = os.path.splitext(original_name)
+    mime_type = MIME_TYPES_BY_EXT.get(ext.lower())
+    if not mime_type:
+        return None
+
+    raw_bytes = uploaded_file.read()
+    if uploaded_file.stream and hasattr(uploaded_file.stream, "seek"):
+        uploaded_file.stream.seek(0)
+
+    file_size = len(raw_bytes)
+    if file_size == 0 or file_size > MAX_BLOB_SIZE:
+        return None
+
+    return {
+        "filename": original_name[:255],
+        "mime_type": mime_type,
+        "file_size": file_size,
+        "image_data": raw_bytes,
+    }
 
 def _is_allowed_image(filename: str) -> bool:
     """Return True if the uploaded filename has an allowed image extension."""
