@@ -108,7 +108,24 @@ UPDATE_ORDER_ITEM_SQL = (
     "WHERE item_id = %(item_id)s"
 )
 
-DELETE_ORDER_ITEM_SQL = "DELETE FROM order_items WHERE item_id = %s"
+DELETE_ORDER_ITEM_SQL = (
+    "DELETE FROM order_items WHERE item_id = %s RETURNING quantity, product_id"
+)
+
+# Every change to line items locks rows in the same sequence to avoid deadlocks: order, item,
+# product. The order comes first because trg_order_items_sync_total updates its row as well.
+LOCK_ORDER_SQL = (
+    "SELECT order_id, invoice_no, order_status FROM orders WHERE order_id = %s FOR UPDATE"
+)
+
+LOCK_ORDER_OF_ITEM_SQL = (
+    "SELECT order_id, invoice_no, order_status FROM orders "
+    "WHERE order_id = (SELECT order_id FROM order_items WHERE item_id = %s) FOR UPDATE"
+)
+
+LOCK_ORDER_ITEM_SQL = (
+    "SELECT product_id, quantity FROM order_items WHERE item_id = %s FOR UPDATE"
+)
 
 GET_ORDER_TOTAL_SQL = "SELECT total_amount FROM orders WHERE order_id = %s"
 
@@ -355,29 +372,30 @@ def order_detail_items(order_id: int):
 LOCKED_ORDER_STATUSES = ("Delivered", "Cancelled")
 
 
+def _locked_order_redirect(order: dict, restriction: str):
+    """Explain that the order's status forbids the change and return to its items page."""
+    flash(f"Order {order['invoice_no']} is {order['order_status']}; {restriction}.", "danger")
+    return redirect(url_for("order_items.order_detail_items", order_id=order["order_id"]))
+
+
 @order_items_bp.route("/order/<int:order_id>/add", methods=["POST"])
 def add_order_item(order_id: int):
     """Add a new line item to an order and recalculate the order total atomically."""
-    order = get_order_header(order_id)
-    if order is None:
-        abort(404)
-
-    if order["order_status"] in LOCKED_ORDER_STATUSES:
-        flash(
-            f"Order {order['invoice_no']} is {order['order_status']}; new items cannot be added.",
-            "danger",
-        )
-        return redirect(url_for("order_items.order_detail_items", order_id=order_id))
-
     data, form_errors = validate_order_item_form(request.form, require_product=True)
-    if form_errors:
-        first_error = next(iter(form_errors.values()))
-        flash(f"Could not add item: {first_error}", "danger")
-        return redirect(url_for("order_items.order_detail_items", order_id=order_id))
-
     data["order_id"] = order_id
     try:
         with transaction() as cur:
+            cur.execute(LOCK_ORDER_SQL, (order_id,))
+            order = cur.fetchone()
+            if order is None:
+                abort(404)
+            if order["order_status"] in LOCKED_ORDER_STATUSES:
+                return _locked_order_redirect(order, "new items cannot be added")
+            if form_errors:
+                first_error = next(iter(form_errors.values()))
+                flash(f"Could not add item: {first_error}", "danger")
+                return redirect(url_for("order_items.order_detail_items", order_id=order_id))
+
             # Lock product row and atomically decrement stock before inserting item
             cur.execute(GET_PRODUCT_STOCK_SQL, (data["product_id"],))
             prod = cur.fetchone()
@@ -415,103 +433,109 @@ def add_order_item(order_id: int):
 @order_items_bp.route("/<int:item_id>/edit", methods=["GET", "POST"])
 def edit_order_item(item_id: int):
     """Update a line item atomically adjusting product stock; DB trigger syncs order total."""
-    item = get_order_item(item_id)
-    if item is None:
-        abort(404)
-
-    if item["order_status"] in LOCKED_ORDER_STATUSES:
-        flash(
-            f"Order {item['invoice_no']} is {item['order_status']}; line items cannot be edited.",
-            "danger",
-        )
-        return redirect(url_for("order_items.order_detail_items", order_id=item["order_id"]))
-
+    form_errors = {}
     if request.method == "POST":
         data, form_errors = validate_order_item_form(request.form, require_product=False)
         if not form_errors:
             data["item_id"] = item_id
-            order_id = item["order_id"]
-            qty_delta = data["quantity"] - item["quantity"]
             try:
                 with transaction() as cur:
+                    cur.execute(LOCK_ORDER_OF_ITEM_SQL, (item_id,))
+                    order = cur.fetchone()
+                    if order is None:
+                        abort(404)
+                    if order["order_status"] in LOCKED_ORDER_STATUSES:
+                        return _locked_order_redirect(order, "line items cannot be edited")
+
+                    # The delta must come from the locked row, not from an earlier read.
+                    cur.execute(LOCK_ORDER_ITEM_SQL, (item_id,))
+                    current = cur.fetchone()
+                    if current is None:
+                        abort(404)
+                    # The form cannot change the product, so there is only one product to lock.
+                    cur.execute(GET_PRODUCT_STOCK_SQL, (current["product_id"],))
+                    prod = cur.fetchone()
+
+                    qty_delta = data["quantity"] - current["quantity"]
                     if qty_delta > 0:
-                        cur.execute(GET_PRODUCT_STOCK_SQL, (item["product_id"],))
-                        prod = cur.fetchone()
                         cur.execute(
                             DECREMENT_PRODUCT_STOCK_SQL,
-                            (qty_delta, item["product_id"], qty_delta),
+                            (qty_delta, current["product_id"], qty_delta),
                         )
                         if cur.fetchone() is None:
-                            available = prod["stock_quantity"] if prod else 0
                             raise InsufficientStockError(
-                                item["product_name"],
+                                prod["product_name"],
                                 data["quantity"],
-                                item["quantity"] + available,
+                                current["quantity"] + prod["stock_quantity"],
                             )
                     elif qty_delta < 0:
                         cur.execute(
                             INCREMENT_PRODUCT_STOCK_SQL,
-                            (abs(qty_delta), item["product_id"]),
+                            (abs(qty_delta), current["product_id"]),
                         )
 
                     # trg_order_items_sync_total automatically recalculates orders.total_amount
                     cur.execute(UPDATE_ORDER_ITEM_SQL, data)
-                    cur.execute(GET_ORDER_TOTAL_SQL, (order_id,))
+                    cur.execute(GET_ORDER_TOTAL_SQL, (order["order_id"],))
                     new_total = cur.fetchone()["total_amount"]
                 flash(
                     f"Line item #{item_id} updated (line total: £{data['line_total']:,.2f}, "
                     f"order total auto-synced to £{new_total:,.2f}).",
                     "success",
                 )
-                return redirect(url_for("order_items.order_detail_items", order_id=order_id))
+                return redirect(
+                    url_for("order_items.order_detail_items", order_id=order["order_id"])
+                )
             except InsufficientStockError as exc:
                 form_errors["quantity"] = str(exc)
-        return render_template(
-            "order_items/edit.html",
-            item=item,
-            form_data=request.form,
-            errors=form_errors,
-        ), 400
+
+    # This read only fills the page; saving re-reads the item under lock.
+    item = get_order_item(item_id)
+    if item is None:
+        abort(404)
+    if item["order_status"] in LOCKED_ORDER_STATUSES:
+        return _locked_order_redirect(item, "line items cannot be edited")
 
     return render_template(
         "order_items/edit.html",
         item=item,
-        form_data={},
-        errors={},
-    )
+        form_data=request.form,
+        errors=form_errors,
+    ), (400 if form_errors else 200)
 
 
 @order_items_bp.route("/<int:item_id>/delete", methods=["POST"])
 def delete_order_item(item_id: int):
     """Remove a line item and atomically restore stock; DB trigger recalculates order total."""
-    item = get_order_item(item_id)
-    if item is None:
-        flash(f"Line item #{item_id} does not exist.", "warning")
-        return redirect(url_for("order_items.list_order_items"))
-
-    if item["order_status"] in LOCKED_ORDER_STATUSES:
-        flash(
-            f"Order {item['invoice_no']} is {item['order_status']}; line items cannot be removed.",
-            "danger",
-        )
-        return redirect(url_for("order_items.order_detail_items", order_id=item["order_id"]))
-
-    order_id = item["order_id"]
     with transaction() as cur:
+        cur.execute(LOCK_ORDER_OF_ITEM_SQL, (item_id,))
+        order = cur.fetchone()
+        if order is None:
+            flash(f"Line item #{item_id} does not exist.", "warning")
+            return redirect(url_for("order_items.list_order_items"))
+        if order["order_status"] in LOCKED_ORDER_STATUSES:
+            return _locked_order_redirect(order, "line items cannot be removed")
+
         # trg_order_items_sync_total automatically recalculates orders.total_amount
         cur.execute(DELETE_ORDER_ITEM_SQL, (item_id,))
+        deleted = cur.fetchone()
+        if deleted is None:
+            # A concurrent request removed the item and has already restored its stock.
+            flash(f"Line item #{item_id} does not exist.", "warning")
+            return redirect(url_for("order_items.list_order_items"))
+
         cur.execute(
             INCREMENT_PRODUCT_STOCK_SQL,
-            (item["quantity"], item["product_id"]),
+            (deleted["quantity"], deleted["product_id"]),
         )
         restored = cur.fetchone()
-        cur.execute(GET_ORDER_TOTAL_SQL, (order_id,))
+        cur.execute(GET_ORDER_TOTAL_SQL, (order["order_id"],))
         new_total = cur.fetchone()["total_amount"]
 
-    stock_note = f", stock restored to {restored['stock_quantity']:,}" if restored else ""
     flash(
-        f"Removed '{item['product_name']}' (item #{item_id}{stock_note}); "
+        f"Removed '{restored['product_name']}' (item #{item_id}, "
+        f"stock restored to {restored['stock_quantity']:,}); "
         f"order total auto-synced to £{new_total:,.2f}.",
         "success",
     )
-    return redirect(url_for("order_items.order_detail_items", order_id=order_id))
+    return redirect(url_for("order_items.order_detail_items", order_id=order["order_id"]))

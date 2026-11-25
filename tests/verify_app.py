@@ -11,8 +11,10 @@ import re
 import secrets
 import subprocess
 import sys
+from contextlib import contextmanager
+from decimal import Decimal
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import psycopg2
 import psycopg2.errors
@@ -31,7 +33,7 @@ if not os.environ.get("APP_DB_PASSWORD", "").strip():
     os.environ["APP_DB_PASSWORD"] = secrets.token_hex(24)
 
 from app import create_app
-from routes import auth, export
+from routes import auth, export, order_items
 
 MAIN_ENTITIES = (
     "customers",
@@ -557,6 +559,147 @@ def check_error_pages() -> list:
     return errors
 
 
+class FakeStockDb:
+    """One order, one line item and one product behind the cursor used by order_items."""
+
+    def __init__(self, quantity=10, stock=100, status="Pending"):
+        self.quantity = quantity  # None once the item has been deleted
+        self.stock = stock
+        self.status = status
+        self.queries = []
+        self.open = False
+        self.deleted_while_waiting = False
+        self._row = None
+
+    @contextmanager
+    def transaction(self):
+        saved = (self.quantity, self.stock)
+        self.queries.clear()
+        self.open = True
+        try:
+            yield self
+        except Exception:
+            self.quantity, self.stock = saved
+            raise
+        finally:
+            self.open = False
+
+    def fetchone(self):
+        return self._row
+
+    def execute(self, query, params=None):
+        if not self.open:
+            raise AssertionError(f"Query outside the transaction: {query}")
+        self.queries.append(query)
+        product = {"product_name": "Mug", "stock_quantity": self.stock}
+        self._row = None
+        if query in (order_items.LOCK_ORDER_SQL, order_items.LOCK_ORDER_OF_ITEM_SQL):
+            if query == order_items.LOCK_ORDER_SQL or self.quantity is not None:
+                self._row = {"order_id": 1, "invoice_no": "INV-1", "order_status": self.status}
+            if self.deleted_while_waiting:
+                self.quantity = None
+        elif query == order_items.LOCK_ORDER_ITEM_SQL:
+            if self.quantity is not None:
+                self._row = {"product_id": 7, "quantity": self.quantity}
+        elif query == order_items.GET_PRODUCT_STOCK_SQL:
+            self._row = product
+        elif query == order_items.DECREMENT_PRODUCT_STOCK_SQL:
+            if self.stock >= params[0]:
+                self.stock -= params[0]
+                self._row = {**product, "stock_quantity": self.stock}
+        elif query == order_items.INCREMENT_PRODUCT_STOCK_SQL:
+            self.stock += params[0]
+            self._row = {**product, "stock_quantity": self.stock}
+        elif query == order_items.DELETE_ORDER_ITEM_SQL:
+            if self.quantity is not None:
+                self._row = {"product_id": 7, "quantity": self.quantity}
+            self.quantity = None
+        elif query == order_items.UPDATE_ORDER_ITEM_SQL:
+            self.quantity = params["quantity"]
+        elif query == order_items.INSERT_ORDER_ITEM_SQL:
+            self._row = {"item_id": 2}
+        elif query == order_items.GET_ORDER_TOTAL_SQL:
+            self._row = {"total_amount": Decimal("1.00")}
+        else:
+            raise AssertionError(f"Unexpected query: {query}")
+
+
+def check_order_item_stock(app) -> list:
+    """Verify line item changes compute stock only from rows locked in the same transaction."""
+    errors = []
+    users = FakeUsersTable()
+    client = app.test_client()
+    open_session(client, users.add("stock_admin", "admin"))
+
+    add_url = "/order_items/order/1/add"
+    edit_url = "/order_items/1/edit"
+    delete_url = "/order_items/1/delete"
+
+    def expect(db, url, quantity, status, stock, case):
+        form = {"product_id": "7", "quantity": str(quantity), "unit_price": "2.50"}
+        # Any read outside the transaction could be stale, so none is allowed here.
+        unlocked = AssertionError("Unlocked read")
+        with patch.multiple(
+            order_items,
+            transaction=db.transaction,
+            fetch_one=Mock(side_effect=unlocked),
+            fetch_all=Mock(side_effect=unlocked),
+        ):
+            try:
+                got = client.post(url, data=form).status_code
+            except AssertionError as exc:
+                errors.append(f"{case}: {exc}")
+                return
+        if (got, db.stock) != (status, stock):
+            errors.append(f"{case}: expected {status}/stock {stock}, got {got}/stock {db.stock}.")
+
+    with users.patched():
+        db = FakeStockDb()
+        expect(db, add_url, 30, 302, 70, "Add")
+        add_locks = [order_items.LOCK_ORDER_SQL, order_items.GET_PRODUCT_STOCK_SQL]
+        if db.queries[:2] != add_locks:
+            errors.append("Add does not lock the order and then the product first.")
+        expect(FakeStockDb(stock=5), add_url, 6, 302, 5, "Add beyond the stock")
+
+        db = FakeStockDb()
+        expect(db, edit_url, 20, 302, 90, "Edit")
+        edit_locks = [
+            order_items.LOCK_ORDER_OF_ITEM_SQL,
+            order_items.LOCK_ORDER_ITEM_SQL,
+            order_items.GET_PRODUCT_STOCK_SQL,
+        ]
+        if db.queries[:3] != edit_locks:
+            errors.append("Edit does not lock the order, the item and then the product first.")
+        expect(db, edit_url, 20, 302, 90, "Repeated edit")
+        expect(db, edit_url, 5, 302, 105, "Edit to a lower quantity")
+
+        db = FakeStockDb()
+        expect(db, delete_url, 1, 302, 110, "Delete")
+        expect(db, delete_url, 1, 302, 110, "Repeated delete")
+
+        # The item disappears while this request waits for the lock on the order.
+        for url, status in ((delete_url, 302), (edit_url, 404)):
+            db = FakeStockDb()
+            db.deleted_while_waiting = True
+            expect(db, url, 20, status, 100, f"Concurrently deleted item, {url}")
+
+        for url in (add_url, edit_url, delete_url):
+            expect(FakeStockDb(status="Delivered"), url, 20, 302, 100, f"Delivered order, {url}")
+
+    for name in (
+        "LOCK_ORDER_SQL",
+        "LOCK_ORDER_OF_ITEM_SQL",
+        "LOCK_ORDER_ITEM_SQL",
+        "GET_PRODUCT_STOCK_SQL",
+    ):
+        if not getattr(order_items, name).endswith("FOR UPDATE"):
+            errors.append(f"order_items.{name} does not lock the row.")
+    if "RETURNING quantity, product_id" not in order_items.DELETE_ORDER_ITEM_SQL:
+        errors.append("The order item DELETE does not return the removed quantity.")
+
+    return errors
+
+
 def _node_mentions_request(node: ast.AST) -> bool:
     for child in ast.walk(node):
         if isinstance(child, ast.Name) and child.id == "request":
@@ -654,57 +797,62 @@ def main() -> int:
 
     all_errors = []
 
-    print("[1/11]Checking blueprint and CRUD route registration...")
+    print("[1/12]Checking blueprint and CRUD route registration...")
     bp_errors = check_blueprints_and_routes(app)
     all_errors.extend(bp_errors)
     print("  PASS" if not bp_errors else f"  FAIL ({len(bp_errors)} issue(s))")
 
-    print("[2/11]Checking /health, /login, and /logout session flow...")
+    print("[2/12]Checking /health, /login, and /logout session flow...")
     auth_errors = check_auth_and_health(app)
     all_errors.extend(auth_errors)
     print("  PASS" if not auth_errors else f"  FAIL ({len(auth_errors)} issue(s))")
 
-    print("[3/11]Running static SQL injection safety checks...")
+    print("[3/12]Running static SQL injection safety checks...")
     sql_errors = check_sql_safety()
     all_errors.extend(sql_errors)
     print("  PASS" if not sql_errors else f"  FAIL ({len(sql_errors)} issue(s))")
 
-    print("[4/11]Checking that FLASK_SECRET_KEY is mandatory...")
+    print("[4/12]Checking that FLASK_SECRET_KEY is mandatory...")
     key_errors = check_secret_key_required()
     all_errors.extend(key_errors)
     print("  PASS" if not key_errors else f"  FAIL ({len(key_errors)} issue(s))")
 
-    print("[5/11]Checking first-admin bootstrap and absence of default credentials...")
+    print("[5/12]Checking first-admin bootstrap and absence of default credentials...")
     bootstrap_errors = check_admin_bootstrap(app)
     all_errors.extend(bootstrap_errors)
     print("  PASS" if not bootstrap_errors else f"  FAIL ({len(bootstrap_errors)} issue(s))")
 
-    print("[6/11] Checking login on read pages and role limits on exports...")
+    print("[6/12] Checking login on read pages and role limits on exports...")
     access_errors = check_read_access(app)
     all_errors.extend(access_errors)
     print("  PASS" if not access_errors else f"  FAIL ({len(access_errors)} issue(s))")
 
-    print("[7/11] Checking reserved and duplicate usernames on registration...")
+    print("[7/12] Checking reserved and duplicate usernames on registration...")
     register_errors = check_registration(app)
     all_errors.extend(register_errors)
     print("  PASS" if not register_errors else f"  FAIL ({len(register_errors)} issue(s))")
 
-    print("[8/11] Checking that open sessions follow role, deletion and password changes...")
+    print("[8/12] Checking that open sessions follow role, deletion and password changes...")
     session_errors = check_session_revocation(app)
     all_errors.extend(session_errors)
     print("  PASS" if not session_errors else f"  FAIL ({len(session_errors)} issue(s))")
 
-    print("[9/11] Checking that debug mode is off by default...")
+    print("[9/12] Checking that debug mode is off by default...")
     debug_errors = check_debug_default()
     all_errors.extend(debug_errors)
     print("  PASS" if not debug_errors else f"  FAIL ({len(debug_errors)} issue(s))")
 
-    print("[10/11] Checking the custom 404 and 500 pages...")
+    print("[10/12] Checking the custom 404 and 500 pages...")
     page_errors = check_error_pages()
     all_errors.extend(page_errors)
     print("  PASS" if not page_errors else f"  FAIL ({len(page_errors)} issue(s))")
 
-    print("[11/11] Checking live database endpoints (if PostgreSQL is running)...")
+    print("[11/12] Checking that line item changes keep the stock consistent...")
+    stock_errors = check_order_item_stock(app)
+    all_errors.extend(stock_errors)
+    print("  PASS" if not stock_errors else f"  FAIL ({len(stock_errors)} issue(s))")
+
+    print("[12/12] Checking live database endpoints (if PostgreSQL is running)...")
     live_errors, live_msg = check_live_db_endpoints(app)
     all_errors.extend(live_errors)
     print(f"  {live_msg}")
