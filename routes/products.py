@@ -4,7 +4,7 @@ from math import ceil
 import os
 import uuid
 
-from flask import Blueprint, Response, abort, current_app, flash, redirect, render_template, request, url_for
+from flask import Blueprint, Response, abort, current_app, flash, redirect, render_template, request, send_from_directory, url_for
 import psycopg2
 from psycopg2 import errors
 from werkzeug.utils import secure_filename
@@ -442,6 +442,27 @@ def list_products():
     )
 
 
+@products_bp.route("/<int:product_id>/image")
+def serve_product_image(product_id: int):
+    """Serve a product image directly from PostgreSQL BYTEA BLOB storage (with disk fallback)."""
+    blob = get_product_blob(product_id)
+    if blob is not None and blob["image_data"] is not None:
+        response = Response(bytes(blob["image_data"]), mimetype=blob["mime_type"])
+        response.headers["Content-Disposition"] = f'inline; filename="{blob["filename"]}"'
+        response.headers["Cache-Control"] = "public, max-age=3600"
+        return response
+
+    product = get_product(product_id)
+    if product and product["image_filename"]:
+        safe_name = os.path.basename(product["image_filename"])
+        if safe_name == product["image_filename"]:
+            upload_folder = _get_upload_folder()
+            if os.path.isfile(os.path.join(upload_folder, safe_name)):
+                return send_from_directory(upload_folder, safe_name)
+
+    abort(404)
+
+
 @products_bp.route("/new", methods=["GET", "POST"])
 def create_product():
     """Render and handle the new product creation form."""
@@ -452,12 +473,16 @@ def create_product():
         data, form_errors = validate_product_form(request.form, request.files)
         if not form_errors:
             saved_filename = None
+            image_blob = None
             uploaded_file = request.files.get("product_image")
             if uploaded_file and uploaded_file.filename:
+                image_blob = _read_uploaded_image_blob(uploaded_file)
                 saved_filename = _save_product_image(uploaded_file)
                 data["image_filename"] = saved_filename
             try:
                 created = execute_query(INSERT_PRODUCT_SQL, data, returning=True)
+                if image_blob is not None:
+                    save_product_blob(created["product_id"], image_blob)
                 flash(
                     f"Product #{created['product_id']} ({data['product_name']}) created.",
                     "success",
@@ -509,10 +534,12 @@ def edit_product(product_id: int):
         if not form_errors:
             old_filename = product["image_filename"]
             new_filename = None
+            new_blob = None
             remove_image = request.form.get("remove_image") == "1"
             uploaded_file = request.files.get("product_image")
 
             if uploaded_file and uploaded_file.filename:
+                new_blob = _read_uploaded_image_blob(uploaded_file)
                 new_filename = _save_product_image(uploaded_file)
                 data["image_filename"] = new_filename
             elif remove_image:
@@ -523,6 +550,10 @@ def edit_product(product_id: int):
             data["product_id"] = product_id
             try:
                 execute_query(UPDATE_PRODUCT_SQL, data)
+                if new_blob is not None:
+                    save_product_blob(product_id, new_blob)
+                elif remove_image:
+                    delete_product_blob(product_id)
             except errors.UniqueViolation:
                 _remove_product_image(new_filename)
                 form_errors["stock_code"] = "Another product already uses this stock code."
@@ -544,6 +575,8 @@ def edit_product(product_id: int):
 
         form_state = dict(request.form)
         form_state["image_filename"] = product["image_filename"]
+        form_state["blob_size"] = product.get("blob_size")
+        form_state["blob_mime"] = product.get("blob_mime")
         return render_template(
             "products/form.html",
             product=form_state,
