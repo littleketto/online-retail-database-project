@@ -75,9 +75,10 @@
                 {% for product in products %}
                 <tr>
                     <td>
-                        {% if product.image_filename %}
-                        <img src="{{ url_for('static', filename='uploads/' ~ product.image_filename) }}"
+                        {% if product.blob_size or product.image_filename %}
+                        <img src="{{ url_for('products.serve_product_image', product_id=product.product_id) }}"
                              alt="{{ product.product_name }}"
+                             {% if product.blob_size %}title="PostgreSQL BLOB ({{ '%.1f'|format(product.blob_size / 1024) }} KB)"{% endif %}
                              class="rounded border object-fit-cover" width="44" height="44">
                         {% else %}
                         <div class="rounded border bg-light d-flex align-items-center justify-content-center text-muted"

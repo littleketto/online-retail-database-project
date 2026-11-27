@@ -110,19 +110,26 @@
                     <input type="file" id="product_image" name="product_image"
                            accept=".png,.jpg,.jpeg,.webp"
                            class="form-control{% if errors.get('product_image') %} is-invalid{% endif %}">
-                    <div class="form-text">Optional. PNG, JPG, JPEG or WEBP (max 5 MB).</div>
+                    <div class="form-text">Optional. PNG, JPG, JPEG or WEBP (max 5 MB, stored in PostgreSQL BYTEA BLOB).</div>
                     <div class="invalid-feedback">{{ errors.get("product_image") or "" }}</div>
                 </div>
 
-                {% if is_edit and product.get('image_filename') %}
+                {% if is_edit and (product.get('blob_size') or product.get('image_filename')) %}
                 <div class="col-12">
                     <div class="d-flex flex-wrap align-items-center justify-content-between gap-3 p-2 border rounded bg-light">
                         <div class="d-flex align-items-center gap-3">
-                            <img src="{{ url_for('static', filename='uploads/' ~ product.image_filename) }}"
+                            <img src="{{ url_for('products.serve_product_image', product_id=product_id) }}"
                                  alt="{{ product.get('product_name') or 'Current product image' }}"
                                  class="rounded border object-fit-cover" width="64" height="64">
                             <div class="small text-muted">
-                                Current image: <code>{{ product.image_filename }}</code>
+                                {% if product.get('image_filename') %}
+                                <div>Current image: <code>{{ product.image_filename }}</code></div>
+                                {% endif %}
+                                {% if product.get('blob_size') %}
+                                <span class="badge text-bg-info text-dark mt-1">
+                                    <i class="bi bi-database me-1"></i>PostgreSQL BLOB ({{ "{:.1f}".format(product.blob_size / 1024) }} KB{% if product.get('blob_mime') %} &middot; {{ product.blob_mime }}{% endif %})
+                                </span>
+                                {% endif %}
                             </div>
                         </div>
                         <div class="form-check me-2">
