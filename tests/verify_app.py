@@ -34,7 +34,7 @@ if not os.environ.get("APP_DB_PASSWORD", "").strip():
     os.environ["APP_DB_PASSWORD"] = secrets.token_hex(24)
 
 from app import create_app
-from routes import auth, export, order_items, orders
+from routes import auth, export, order_items, orders, payments
 
 MAIN_ENTITIES = (
     "customers",
@@ -709,6 +709,7 @@ class FakeOrderDb:
         self.active_shipments = active_shipments
         self.items = [(9, 1), (7, 2), (9, 3)]  # (product_id, quantity)
         self.stock = {7: 31, 9: 50}
+        self.payments = {}  # payment_id -> payment_status
         self.audit = []
         self.queries = []
         self.fail_on = None
@@ -717,13 +718,13 @@ class FakeOrderDb:
 
     @contextmanager
     def transaction(self):
-        saved = (self.status, dict(self.stock), list(self.audit))
+        saved = (self.status, dict(self.stock), dict(self.payments), list(self.audit))
         self.queries.clear()
         self.open = True
         try:
             yield self
         except Exception:
-            self.status, self.stock, self.audit = saved
+            self.status, self.stock, self.payments, self.audit = saved
             raise
         finally:
             self.open = False
@@ -756,7 +757,15 @@ class FakeOrderDb:
             self.stock[params[1]] += params[0]
         elif query == orders.UPDATE_ORDER_STATUS_SQL:
             self.status = params[0]
+        elif query == orders.CLOSE_ORDER_PAYMENTS_SQL:
+            for payment_id, status in self.payments.items():
+                if status in ("Completed", "Pending"):
+                    closed = "Refunded" if status == "Completed" else "Failed"
+                    self.payments[payment_id] = closed
+                    self._rows.append({"payment_id": payment_id, "payment_status": closed})
         elif query == orders.DELETE_ORDER_SQL:
+            if self.payments:  # ON DELETE RESTRICT
+                raise psycopg2.errors.ForeignKeyViolation("still referenced")
             self.status = None
         elif "INSERT INTO audit_logs" in query:
             self.audit.append(params[:3])
@@ -891,6 +900,253 @@ def check_order_stock_restore(app) -> list:
     return errors
 
 
+class FakePaymentDb:
+    """Orders and payments behind the cursor used by payments."""
+
+    def __init__(self):
+        self.orders = {
+            1: {"customer_id": 10, "order_status": "Pending", "total_amount": Decimal("117.00")},
+            2: {"customer_id": 20, "order_status": "Cancelled", "total_amount": Decimal("50.00")},
+        }
+        self.payments = {}
+        self.audit = []
+        self.queries = []
+        self.open = False
+        self._row = None
+
+    def add(self, order_id, amount, status):
+        """Insert a payment directly, bypassing the route."""
+        payment_id = len(self.payments) + 1
+        self.payments[payment_id] = {
+            "order_id": order_id,
+            "customer_id": self.orders[order_id]["customer_id"],
+            "amount": Decimal(amount),
+            "payment_status": status,
+        }
+        return payment_id
+
+    @contextmanager
+    def transaction(self):
+        self.queries.clear()
+        self.open = True
+        try:
+            yield self
+        finally:
+            self.open = False
+
+    def fetchone(self):
+        return self._row
+
+    def execute(self, query, params=None):
+        if not self.open:
+            raise AssertionError(f"Query outside the transaction: {query}")
+        self.queries.append(query)
+        self._row = None
+        if query == payments.LOCK_ORDER_SQL:
+            order = self.orders.get(params[0])
+            if order is not None:
+                self._row = {"order_id": params[0], "invoice_no": f"INV-{params[0]}", **order}
+        elif query == payments.LOCK_PAYMENT_SQL:
+            if params[0] in self.payments:
+                self._row = {"payment_id": params[0], **self.payments[params[0]]}
+        elif query == payments.ACTIVE_PAYMENT_TOTAL_SQL:
+            total = sum(
+                row["amount"]
+                for payment_id, row in self.payments.items()
+                if row["order_id"] == params["order_id"]
+                and payment_id != params["payment_id"]
+                and row["payment_status"] in ("Pending", "Completed")
+            )
+            self._row = {"total": Decimal(total)}
+        elif query in (payments.INSERT_PAYMENT_SQL, payments.UPDATE_PAYMENT_SQL):
+            is_insert = query == payments.INSERT_PAYMENT_SQL
+            payment_id = len(self.payments) + 1 if is_insert else params["payment_id"]
+            self.payments[payment_id] = {
+                key: params[key] for key in ("order_id", "customer_id", "amount", "payment_status")
+            }
+            if is_insert:
+                self._row = {"payment_id": payment_id}
+        elif "INSERT INTO audit_logs" in query:
+            self.audit.append(params[:3])
+        else:
+            raise AssertionError(f"Unexpected query: {query}")
+
+
+def check_payment_consistency(app) -> list:
+    """Y8: verify payments match their order's customer, status and total, and outlive it."""
+    errors = []
+    users = FakeUsersTable()
+    client = app.test_client()
+    open_session(client, users.add("payment_admin", "admin"))
+
+    def submit(db, case, error=None, payment_id=None, **fields):
+        """Post the payment form; error is the message expected with a 400, None means saved."""
+        form = {
+            "order_id": "1",
+            "transaction_ref": "TXN-Y8",
+            "amount": "117.00",
+            "currency": "GBP",
+            "payment_status": "Completed",
+            **fields,
+        }
+        url = "/payments/new" if payment_id is None else f"/payments/{payment_id}/edit"
+        before = {key: dict(row) for key, row in db.payments.items()}
+        audited = len(db.audit)
+        with patch.multiple(
+            payments,
+            transaction=db.transaction,
+            get_payment=Mock(return_value={"payment_id": payment_id}),
+            list_order_options=Mock(return_value=[]),
+            is_transaction_ref_taken=Mock(return_value=False),
+            execute_query=Mock(side_effect=AssertionError("Write outside the transaction")),
+        ):
+            try:
+                resp = client.post(url, data=form)
+            except AssertionError as exc:
+                errors.append(f"{case}: {exc}")
+                return
+        if not db.queries or db.queries[0] != payments.LOCK_ORDER_SQL:
+            errors.append(f"{case}: the order is not locked first.")
+        if error is not None:
+            if resp.status_code != 400 or error not in resp.get_data(as_text=True):
+                errors.append(f"{case}: not rejected with {error!r} ({resp.status_code}).")
+            if db.payments != before or len(db.audit) != audited:
+                errors.append(f"{case}: the rejected payment was saved.")
+            return
+        saved_id = payment_id or len(before) + 1
+        saved = db.payments.get(saved_id)
+        expected = {
+            "order_id": int(form["order_id"]),
+            "customer_id": db.orders[int(form["order_id"])]["customer_id"],
+            "amount": Decimal(form["amount"]),
+            "payment_status": form["payment_status"],
+        }
+        if resp.status_code != 302 or saved != expected:
+            errors.append(f"{case}: expected {expected}, got {resp.status_code}/{saved}.")
+        operation = "INSERT" if payment_id is None else "UPDATE"
+        if db.audit[audited:] != [("payments", operation, saved_id)]:
+            errors.append(f"{case}: wrong audit entries: {db.audit[audited:]}")
+
+    wrong_customer = "must be the customer of the selected order"
+    too_much = "exceeds the remaining balance"
+    cancelled = "is cancelled"
+
+    with users.patched():
+        # Customer
+        submit(FakePaymentDb(), "Customer taken from the order")
+        submit(FakePaymentDb(), "Matching customer", customer_id="10")
+        submit(FakePaymentDb(), "Other customer", wrong_customer, customer_id="20")
+        db = FakePaymentDb()
+        payment_id = db.add(1, "117.00", "Completed")
+        submit(db, "Edit to another customer", wrong_customer, payment_id, customer_id="20")
+
+        # Amount
+        submit(FakePaymentDb(), "Audit scenario", too_much, amount="99999.00", currency="USD")
+        submit(FakePaymentDb(), "One penny too much", too_much, amount="117.01")
+        for status in ("Pending", "Completed"):
+            db = FakePaymentDb()
+            db.add(1, "100.00", status)
+            submit(db, f"Beyond the rest after {status}", too_much, amount="17.01")
+            submit(db, f"Exact rest after {status}", amount="17.00")
+            submit(db, f"Fully paid after {status}", too_much, amount="0.01")
+        for status in ("Failed", "Refunded"):
+            db = FakePaymentDb()
+            db.add(1, "117.00", status)
+            submit(db, f"Full payment after {status}")
+            submit(db, f"{status} payment reactivated", too_much, 1)
+
+        db = FakePaymentDb()
+        payment_id = db.add(1, "100.00", "Completed")
+        submit(db, "Edit does not count itself", payment_id=payment_id)
+        submit(db, "Edit beyond the total", too_much, payment_id, amount="117.01")
+
+        # Cancelled and missing orders
+        for status in payments.PAYMENT_STATUSES:
+            submit(
+                FakePaymentDb(), f"New {status} payment on a cancelled order", cancelled,
+                order_id="2", amount="1.00", payment_status=status,
+            )
+        db = FakePaymentDb()
+        payment_id = db.add(1, "10.00", "Refunded")
+        submit(
+            db, "Move to a cancelled order", cancelled, payment_id,
+            order_id="2", amount="10.00", payment_status="Refunded",
+        )
+        db = FakePaymentDb()
+        payment_id = db.add(2, "50.00", "Refunded")
+        for status in ("Pending", "Completed"):
+            submit(
+                db, f"{status} again after the cancellation", cancelled, payment_id,
+                order_id="2", amount="50.00", payment_status=status,
+            )
+        submit(
+            db, "Edit a refunded payment of a cancelled order", payment_id=payment_id,
+            order_id="2", amount="50.00", payment_status="Refunded",
+        )
+        submit(FakePaymentDb(), "Missing order", "no longer exists", order_id="99")
+
+        # Cancelling closes the payments, deleting is refused while any payment exists.
+        recorded = {1: "Completed", 2: "Pending", 3: "Failed", 4: "Refunded"}
+        closed = {1: "Refunded", 2: "Failed", 3: "Failed", 4: "Refunded"}
+        for url, form in (
+            ("/orders/1/cancel", {}),
+            ("/orders/1/status", {"order_status": "Cancelled"}),
+        ):
+            db = FakeOrderDb()
+            db.payments = dict(recorded)
+            with patch.object(orders, "transaction", db.transaction):
+                client.post(url, data=form)
+            if (db.status, db.payments) != ("Cancelled", closed):
+                errors.append(f"{url}: payments were not closed: {db.status}, {db.payments}")
+            audited = [entry for entry in db.audit if entry[0] == "payments"]
+            if audited != [("payments", "UPDATE", 1), ("payments", "UPDATE", 2)]:
+                errors.append(f"{url}: wrong payment audit entries: {audited}")
+
+        db = FakeOrderDb("Shipped")
+        db.payments = dict(recorded)
+        with patch.object(orders, "transaction", db.transaction):
+            client.post("/orders/1/cancel")
+        if db.payments != recorded:
+            errors.append("A refused cancellation changed the payments.")
+
+        for status in ("Pending", "Cancelled"):
+            db = FakeOrderDb(status)
+            db.payments = {1: "Refunded"}
+            flash = Mock()
+            with patch.multiple(orders, transaction=db.transaction, flash=flash):
+                code = client.post("/orders/1/delete").status_code
+            if (code, db.status, db.payments) != (302, status, {1: "Refunded"}):
+                errors.append(f"Deleting a paid {status} order: got {code}, {db.status}.")
+            if db.stock != {7: 31, 9: 50} or db.audit:
+                errors.append(f"Deleting a paid {status} order was not rolled back.")
+            flashed = [call.args for call in flash.call_args_list]
+            if len(flashed) != 1 or flashed[0][1] != "danger" or "payment" not in flashed[0][0]:
+                errors.append(f"Deleting a paid {status} order flashed {flashed}.")
+
+    # The fakes only mirror these rules, so check the real statements too.
+    if not payments.LOCK_ORDER_SQL.endswith("FOR UPDATE"):
+        errors.append("payments.LOCK_ORDER_SQL does not lock the row.")
+    if not payments.LOCK_PAYMENT_SQL.endswith("FOR UPDATE"):
+        errors.append("payments.LOCK_PAYMENT_SQL does not lock the row.")
+    if "WHEN 'Completed' THEN 'Refunded' ELSE 'Failed'" not in orders.CLOSE_ORDER_PAYMENTS_SQL:
+        errors.append("Cancelling an order does not refund its completed payments.")
+
+    schema = " ".join((ROOT_DIR / "sql" / "schema.sql").read_text(encoding="utf-8").split())
+    unique_sql = "CONSTRAINT uq_orders_order_customer UNIQUE (order_id, customer_id)"
+    key_sql = (
+        "CONSTRAINT fk_payments_order_customer FOREIGN KEY (order_id, customer_id) "
+        "REFERENCES orders (order_id, customer_id) ON DELETE RESTRICT"
+    )
+    for sql in (unique_sql, key_sql):
+        # Once in CREATE TABLE and once in the upgrade of existing databases.
+        if schema.count(sql) != 2 or schema.count(f"ADD {sql}") != 1:
+            errors.append(f"sql/schema.sql does not create and upgrade: {sql}")
+    if "DROP CONSTRAINT IF EXISTS payments_order_id_fkey" not in schema:
+        errors.append("sql/schema.sql keeps the old ON DELETE CASCADE key on payments.")
+
+    return errors
+
+
 def _node_mentions_request(node: ast.AST) -> bool:
     for child in ast.walk(node):
         if isinstance(child, ast.Name) and child.id == "request":
@@ -958,6 +1214,11 @@ def check_live_db_endpoints(app) -> tuple:
         fetch_one(auth.GET_SESSION_USER_SQL, (0,))
     except psycopg2.Error as exc:
         errors.append(f"Live users table is outdated, re-apply sql/schema.sql: {exc}")
+    payment_key = fetch_one(
+        "SELECT confdeltype FROM pg_constraint WHERE conname = 'fk_payments_order_customer'"
+    )
+    if payment_key is None or payment_key["confdeltype"] != "r":  # r = RESTRICT
+        errors.append("Live payments table is outdated, re-apply sql/schema.sql (Y8).")
 
     client = app.test_client()
     # Without a session every endpoint redirects to /login, which would pass as a 200.
@@ -988,67 +1249,72 @@ def main() -> int:
 
     all_errors = []
 
-    print("[1/13]Checking blueprint and CRUD route registration...")
+    print("[1/14]Checking blueprint and CRUD route registration...")
     bp_errors = check_blueprints_and_routes(app)
     all_errors.extend(bp_errors)
     print("  PASS" if not bp_errors else f"  FAIL ({len(bp_errors)} issue(s))")
 
-    print("[2/13]Checking /health, /login, and /logout session flow...")
+    print("[2/14]Checking /health, /login, and /logout session flow...")
     auth_errors = check_auth_and_health(app)
     all_errors.extend(auth_errors)
     print("  PASS" if not auth_errors else f"  FAIL ({len(auth_errors)} issue(s))")
 
-    print("[3/13]Running static SQL injection safety checks...")
+    print("[3/14]Running static SQL injection safety checks...")
     sql_errors = check_sql_safety()
     all_errors.extend(sql_errors)
     print("  PASS" if not sql_errors else f"  FAIL ({len(sql_errors)} issue(s))")
 
-    print("[4/13]Checking that FLASK_SECRET_KEY is mandatory...")
+    print("[4/14]Checking that FLASK_SECRET_KEY is mandatory...")
     key_errors = check_secret_key_required()
     all_errors.extend(key_errors)
     print("  PASS" if not key_errors else f"  FAIL ({len(key_errors)} issue(s))")
 
-    print("[5/13]Checking first-admin bootstrap and absence of default credentials...")
+    print("[5/14]Checking first-admin bootstrap and absence of default credentials...")
     bootstrap_errors = check_admin_bootstrap(app)
     all_errors.extend(bootstrap_errors)
     print("  PASS" if not bootstrap_errors else f"  FAIL ({len(bootstrap_errors)} issue(s))")
 
-    print("[6/13] Checking login on read pages and role limits on exports...")
+    print("[6/14] Checking login on read pages and role limits on exports...")
     access_errors = check_read_access(app)
     all_errors.extend(access_errors)
     print("  PASS" if not access_errors else f"  FAIL ({len(access_errors)} issue(s))")
 
-    print("[7/13] Checking reserved and duplicate usernames on registration...")
+    print("[7/14] Checking reserved and duplicate usernames on registration...")
     register_errors = check_registration(app)
     all_errors.extend(register_errors)
     print("  PASS" if not register_errors else f"  FAIL ({len(register_errors)} issue(s))")
 
-    print("[8/13] Checking that open sessions follow role, deletion and password changes...")
+    print("[8/14] Checking that open sessions follow role, deletion and password changes...")
     session_errors = check_session_revocation(app)
     all_errors.extend(session_errors)
     print("  PASS" if not session_errors else f"  FAIL ({len(session_errors)} issue(s))")
 
-    print("[9/13] Checking that debug mode is off by default...")
+    print("[9/14] Checking that debug mode is off by default...")
     debug_errors = check_debug_default()
     all_errors.extend(debug_errors)
     print("  PASS" if not debug_errors else f"  FAIL ({len(debug_errors)} issue(s))")
 
-    print("[10/13] Checking the custom 404 and 500 pages...")
+    print("[10/14] Checking the custom 404 and 500 pages...")
     page_errors = check_error_pages()
     all_errors.extend(page_errors)
     print("  PASS" if not page_errors else f"  FAIL ({len(page_errors)} issue(s))")
 
-    print("[11/13] Checking that line item changes keep the stock consistent...")
+    print("[11/14] Checking that line item changes keep the stock consistent...")
     stock_errors = check_order_item_stock(app)
     all_errors.extend(stock_errors)
     print("  PASS" if not stock_errors else f"  FAIL ({len(stock_errors)} issue(s))")
 
-    print("[12/13] Checking that cancelled and deleted orders return their stock...")
+    print("[12/14] Checking that cancelled and deleted orders return their stock...")
     restore_errors = check_order_stock_restore(app)
     all_errors.extend(restore_errors)
     print("  PASS" if not restore_errors else f"  FAIL ({len(restore_errors)} issue(s))")
 
-    print("[13/13] Checking live database endpoints (if PostgreSQL is running)...")
+    print("[13/14] Checking that payments stay consistent with their orders (Y8)...")
+    payment_errors = check_payment_consistency(app)
+    all_errors.extend(payment_errors)
+    print("  PASS" if not payment_errors else f"  FAIL ({len(payment_errors)} issue(s))")
+
+    print("[14/14] Checking live database endpoints (if PostgreSQL is running)...")
     live_errors, live_msg = check_live_db_endpoints(app)
     all_errors.extend(live_errors)
     print(f"  {live_msg}")

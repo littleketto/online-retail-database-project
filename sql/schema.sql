@@ -25,7 +25,9 @@ CREATE TABLE IF NOT EXISTS orders (
     payment_method    VARCHAR(30)    NOT NULL
                       CHECK (payment_method IN ('Credit Card', 'Bank Transfer', 'PayPal')),
     shipping_address  TEXT           NOT NULL,
-    total_amount      NUMERIC(10, 2) NOT NULL DEFAULT 0.00
+    total_amount      NUMERIC(10, 2) NOT NULL DEFAULT 0.00,
+    -- Target of the composite foreign key on payments
+    CONSTRAINT uq_orders_order_customer UNIQUE (order_id, customer_id)
 );
 
 -- Member 3: suppliers (required before products, which references it)
@@ -109,7 +111,7 @@ CREATE TABLE IF NOT EXISTS reviews (
 
 CREATE TABLE IF NOT EXISTS payments (
     payment_id      SERIAL PRIMARY KEY,
-    order_id        INTEGER        NOT NULL REFERENCES orders(order_id) ON DELETE CASCADE,
+    order_id        INTEGER        NOT NULL,
     customer_id     INTEGER        NOT NULL REFERENCES customers(customer_id) ON DELETE RESTRICT,
     transaction_ref VARCHAR(60)    NOT NULL UNIQUE,
     payment_date    TIMESTAMP      NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -118,8 +120,48 @@ CREATE TABLE IF NOT EXISTS payments (
                     CHECK (currency IN ('GBP', 'EUR', 'USD')),
     payment_status  VARCHAR(20)    NOT NULL DEFAULT 'Completed'
                     CHECK (payment_status IN ('Pending', 'Completed', 'Failed', 'Refunded')),
-    notes           TEXT
+    notes           TEXT,
+    -- A payment belongs to the customer of its order, and an order with payments cannot be deleted
+    CONSTRAINT fk_payments_order_customer FOREIGN KEY (order_id, customer_id)
+        REFERENCES orders (order_id, customer_id) ON DELETE RESTRICT
 );
+
+-- Upgrade databases whose payments still use the old single-column ON DELETE CASCADE key.
+-- The block is atomic and does nothing once the constraints exist.
+DO $$
+DECLARE
+    v_fixed INTEGER;
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint
+        WHERE conrelid = 'orders'::regclass AND conname = 'uq_orders_order_customer'
+    ) THEN
+        ALTER TABLE orders
+            ADD CONSTRAINT uq_orders_order_customer UNIQUE (order_id, customer_id);
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint
+        WHERE conrelid = 'payments'::regclass AND conname = 'fk_payments_order_customer'
+    ) THEN
+        ALTER TABLE payments DROP CONSTRAINT IF EXISTS payments_order_id_fkey;
+
+        -- Mismatched rows would violate the new key; the order decides who the customer is.
+        UPDATE payments p
+        SET customer_id = o.customer_id
+        FROM orders o
+        WHERE o.order_id = p.order_id AND p.customer_id <> o.customer_id;
+        GET DIAGNOSTICS v_fixed = ROW_COUNT;
+        IF v_fixed > 0 THEN
+            RAISE NOTICE 'Reassigned % payment(s) to the customer of their order', v_fixed;
+        END IF;
+
+        ALTER TABLE payments
+            ADD CONSTRAINT fk_payments_order_customer FOREIGN KEY (order_id, customer_id)
+            REFERENCES orders (order_id, customer_id) ON DELETE RESTRICT;
+    END IF;
+END;
+$$;
 
 -- Extra Table: audit_logs
 

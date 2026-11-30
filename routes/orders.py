@@ -114,7 +114,15 @@ ORDER_STOCK_TO_RESTORE_SQL = (
     "WHERE order_id = %s GROUP BY product_id ORDER BY product_id"
 )
 
-NON_DELETABLE_STATUSES = ("Shipped", "Delivered")
+# Money already received is refunded; a payment that never completed can only fail.
+CLOSE_ORDER_PAYMENTS_SQL = (
+    "UPDATE payments SET payment_status = "
+    "CASE payment_status WHEN 'Completed' THEN 'Refunded' ELSE 'Failed' END "
+    "WHERE order_id = %s AND payment_status IN ('Completed', 'Pending') "
+    "RETURNING payment_id, payment_status"
+)
+
+NON_DELETABLE_STATUSES =("Shipped", "Delivered")
 
 
 def _filter_params(search: str, status: str) -> dict:
@@ -161,7 +169,7 @@ def get_order_items(order_id: int) -> list:
 
 
 # The helpers below run in the caller's transaction, after _lock_order has locked the order.
-# Line item changes and new shipments wait for that lock.
+# Line item changes, new shipments and saved payments wait for that lock.
 
 def _lock_order(cur, order_id: int):
     """Lock the order row until the transaction ends and return it, or None."""
@@ -193,8 +201,24 @@ def _set_status(cur, order_id: int, new_status: str) -> None:
     )
 
 
+def _close_payments(cur, order_id: int) -> int:
+    """Refund completed and fail pending payments of the locked order; return how many changed."""
+    cur.execute(CLOSE_ORDER_PAYMENTS_SQL, (order_id,))
+    closed = cur.fetchall()
+    for payment in closed:
+        write_audit_log(
+            cur,
+            "payments",
+            "UPDATE",
+            record_id=payment["payment_id"],
+            details=f"Set to {payment['payment_status']} because order #{order_id} was cancelled",
+        )
+    return len(closed)
+
+
 def _cancel_order(cur, order: dict) -> tuple:
-    """Cancel the locked order and restore its stock, unless it is cancelled or shipped already.
+    """Cancel the locked order, restore its stock and close its payments, unless it is
+    cancelled or shipped already.
 
     Every route that cancels an order must use this. Returns the (message, category) to flash
     after the transaction; the category is "success" only if the order was cancelled now.
@@ -209,7 +233,11 @@ def _cancel_order(cur, order: dict) -> tuple:
         )
     _restore_stock(cur, order["order_id"])
     _set_status(cur, order["order_id"], "Cancelled")
-    return f"Order {order['invoice_no']} (#{order['order_id']}) has been cancelled.", "success"
+    message = f"Order {order['invoice_no']} (#{order['order_id']}) has been cancelled."
+    closed = _close_payments(cur, order["order_id"])
+    if closed:
+        message += f" {closed} payment(s) were marked as Refunded or Failed."
+    return message, "success"
 
 
 # ---------------------------------------------------------------------------
@@ -432,7 +460,12 @@ def delete_order(order_id: int):
                 cur, "orders", "DELETE", record_id=order_id, details="DELETE on orders (1 row(s))"
             )
     except errors.ForeignKeyViolation:
-        flash(f"Order {order['invoice_no']} is still referenced by other records and was not deleted.", "danger")
+        # Only payments restrict the delete; the rollback also undoes the restored stock.
+        flash(
+            f"Order {order['invoice_no']} cannot be deleted because it has payment records. "
+            "To stop an open order, cancel it instead.",
+            "danger",
+        )
     else:
         flash(f"Order {order['invoice_no']} (#{order_id}) was deleted.", "success")
     return redirect(url_for("orders.list_orders"))

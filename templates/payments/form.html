@@ -32,23 +32,7 @@
                         {% endfor %}
                     </select>
                     <div class="invalid-feedback">{{ errors.get("order_id") or "" }}</div>
-                </div>
-
-                <div class="col-md-6">
-                    <label for="customer_id" class="form-label">
-                        Customer <span class="text-danger">*</span>
-                    </label>
-                    <select id="customer_id" name="customer_id" required
-                            class="form-select{% if errors.get('customer_id') %} is-invalid{% endif %}">
-                        <option value="">Select a customer...</option>
-                        {% for c in customers %}
-                        <option value="{{ c.customer_id }}"
-                                {% if (payment.get('customer_id')|string) == (c.customer_id|string) %}selected{% endif %}>
-                            {{ c.first_name }} {{ c.last_name }} (#{{ c.customer_id }}) — {{ c.country }}
-                        </option>
-                        {% endfor %}
-                    </select>
-                    <div class="invalid-feedback">{{ errors.get("customer_id") or "" }}</div>
+                    <div class="form-text">The payment is recorded for the customer of this order.</div>
                 </div>
 
                 <div class="col-md-6">

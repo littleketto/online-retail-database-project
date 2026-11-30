@@ -7,13 +7,16 @@ from math import ceil
 from flask import Blueprint, abort, flash, redirect, render_template, request, url_for
 from psycopg2 import errors
 
-from db import execute_query, fetch_all, fetch_one
+from audit import write_audit_log
+from db import execute_query, fetch_all, fetch_one, transaction
 from routes.auth import login_required
 
 payments_bp = Blueprint("payments", __name__, url_prefix="/payments")
 
 CURRENCIES = ("GBP", "EUR", "USD")
 PAYMENT_STATUSES = ("Pending", "Completed", "Failed", "Refunded")
+# Statuses that use up the order's debt; Failed and Refunded payments leave it open.
+ACTIVE_PAYMENT_STATUSES = ("Pending", "Completed")
 
 
 # ---------------------------------------------------------------------------
@@ -84,11 +87,19 @@ LIST_ORDER_OPTIONS_SQL = (
     "LIMIT 500"
 )
 
-LIST_CUSTOMER_OPTIONS_SQL = (
-    "SELECT customer_id, first_name, last_name, email, country "
-    "FROM customers "
-    "ORDER BY last_name ASC, first_name ASC "
-    "LIMIT 500"
+# Saving a payment locks the order first and then the payment, like cancelling an order does.
+LOCK_ORDER_SQL = (
+    "SELECT order_id, customer_id, invoice_no, order_status, total_amount "
+    "FROM orders WHERE order_id = %s FOR UPDATE"
+)
+
+LOCK_PAYMENT_SQL = "SELECT payment_id, order_id FROM payments WHERE payment_id = %s FOR UPDATE"
+
+# The payment being edited is left out, because its new amount replaces the old one.
+ACTIVE_PAYMENT_TOTAL_SQL = (
+    "SELECT COALESCE(SUM(amount), 0) AS total FROM payments "
+    "WHERE order_id = %(order_id)s AND payment_status IN ('Pending', 'Completed') "
+    "AND (%(payment_id)s IS NULL OR payment_id <> %(payment_id)s)"
 )
 
 INSERT_PAYMENT_SQL = (
@@ -177,9 +188,91 @@ def list_order_options() -> list:
     return fetch_all(LIST_ORDER_OPTIONS_SQL)
 
 
-def list_customer_options() -> list:
-    """Return customers for the payment form dropdown."""
-    return fetch_all(LIST_CUSTOMER_OPTIONS_SQL)
+class PaymentRuleError(Exception):
+    """Raised inside a transaction when a payment does not fit its order."""
+
+    def __init__(self, field: str, message: str):
+        self.field = field
+        super().__init__(message)
+
+
+def _check_payment_fits_order(cur, data: dict, order: dict, current: dict = None) -> None:
+    """Raise PaymentRuleError unless the payment is allowed on the locked order.
+
+    current is the locked payment being edited, or None for a new payment.
+    """
+    if data["customer_id"] and data["customer_id"] != str(order["customer_id"]):
+        raise PaymentRuleError(
+            "order_id", "The payment's customer must be the customer of the selected order."
+        )
+
+    active = data["payment_status"] in ACTIVE_PAYMENT_STATUSES
+    if order["order_status"] == "Cancelled":
+        if current is None or current["order_id"] != order["order_id"]:
+            raise PaymentRuleError(
+                "order_id",
+                f"Order {order['invoice_no']} is cancelled; payments cannot be added to it.",
+            )
+        if active:
+            raise PaymentRuleError(
+                "payment_status",
+                f"Order {order['invoice_no']} is cancelled; its payments can only be Failed or Refunded.",
+            )
+
+    if active:
+        cur.execute(
+            ACTIVE_PAYMENT_TOTAL_SQL,
+            {
+                "order_id": order["order_id"],
+                "payment_id": current["payment_id"] if current else None,
+            },
+        )
+        remaining = max(order["total_amount"] - cur.fetchone()["total"], Decimal("0.00"))
+        if data["amount"] > remaining:
+            raise PaymentRuleError(
+                "amount",
+                f"The amount exceeds the remaining balance of order {order['invoice_no']} "
+                f"({remaining:,.2f}).",
+            )
+
+
+def save_payment(data: dict, payment_id: int = None) -> int:
+    """Insert the payment, or update payment_id, for the customer of its order; return its ID.
+
+    The order stays locked until the commit, so concurrent payments cannot exceed its total
+    together and the order cannot be cancelled in between.
+    """
+    with transaction() as cur:
+        cur.execute(LOCK_ORDER_SQL, (data["order_id"],))
+        order = cur.fetchone()
+        if order is None:
+            raise PaymentRuleError("order_id", "Selected order no longer exists.")
+
+        current = None
+        if payment_id is not None:
+            cur.execute(LOCK_PAYMENT_SQL, (payment_id,))
+            current = cur.fetchone()
+            if current is None:
+                abort(404)
+
+        _check_payment_fits_order(cur, data, order, current)
+
+        params = {**data, "customer_id": order["customer_id"], "payment_id": payment_id}
+        if current is None:
+            operation = "INSERT"
+            cur.execute(INSERT_PAYMENT_SQL, params)
+            payment_id = cur.fetchone()["payment_id"]
+        else:
+            operation = "UPDATE"
+            cur.execute(UPDATE_PAYMENT_SQL, params)
+        write_audit_log(
+            cur,
+            "payments",
+            operation,
+            record_id=payment_id,
+            details=f"{operation} on payments (1 row(s))",
+        )
+    return payment_id
 
 
 # ---------------------------------------------------------------------------
@@ -203,10 +296,8 @@ def validate_payment_form(form, exclude_id: int = None):
         form_errors["order_id"] = "Please select a valid order."
     data["order_id"] = order_id
 
-    customer_id = _parse_positive_int(form.get("customer_id"), default=0)
-    if customer_id <= 0:
-        form_errors["customer_id"] = "Please select a valid customer."
-    data["customer_id"] = customer_id
+    # Optional: save_payment takes the customer from the order and rejects a different one.
+    data["customer_id"] = (form.get("customer_id") or "").strip()
 
     transaction_ref = (form.get("transaction_ref") or "").strip().upper()
     if not transaction_ref:
@@ -315,27 +406,25 @@ def list_payments():
 def create_payment():
     """Render and handle the new payment creation form."""
     orders = list_order_options()
-    customers = list_customer_options()
 
     if request.method == "POST":
         data, form_errors = validate_payment_form(request.form)
         if not form_errors:
             try:
-                created = execute_query(INSERT_PAYMENT_SQL, data, returning=True)
+                payment_id = save_payment(data)
                 flash(
-                    f"Payment #{created['payment_id']} ({data['transaction_ref']}) recorded.",
+                    f"Payment #{payment_id} ({data['transaction_ref']}) recorded.",
                     "success",
                 )
                 return redirect(url_for("payments.list_payments"))
+            except PaymentRuleError as exc:
+                form_errors[exc.field] = str(exc)
             except errors.UniqueViolation:
                 form_errors["transaction_ref"] = "Another payment already uses this transaction reference."
-            except errors.ForeignKeyViolation:
-                form_errors["order_id"] = "Selected order or customer no longer exists."
         return render_template(
             "payments/form.html",
             payment=request.form,
             orders=orders,
-            customers=customers,
             currencies=CURRENCIES,
             statuses=PAYMENT_STATUSES,
             errors=form_errors,
@@ -345,7 +434,6 @@ def create_payment():
         "payments/form.html",
         payment={},
         orders=orders,
-        customers=customers,
         currencies=CURRENCIES,
         statuses=PAYMENT_STATUSES,
         errors={},
@@ -361,29 +449,26 @@ def edit_payment(payment_id: int):
         abort(404)
 
     orders = list_order_options()
-    customers = list_customer_options()
 
     if request.method == "POST":
         data, form_errors = validate_payment_form(request.form, exclude_id=payment_id)
         if not form_errors:
-            data["payment_id"] = payment_id
             try:
-                execute_query(UPDATE_PAYMENT_SQL, data)
+                save_payment(data, payment_id)
                 flash(
                     f"Payment #{payment_id} ({data['transaction_ref']}) updated to {data['payment_status']}.",
                     "success",
                 )
                 return redirect(url_for("payments.list_payments"))
+            except PaymentRuleError as exc:
+                form_errors[exc.field] = str(exc)
             except errors.UniqueViolation:
                 form_errors["transaction_ref"] = "Another payment already uses this transaction reference."
-            except errors.ForeignKeyViolation:
-                form_errors["order_id"] = "Selected order or customer no longer exists."
         return render_template(
             "payments/form.html",
             payment_id=payment_id,
             payment=request.form,
             orders=orders,
-            customers=customers,
             currencies=CURRENCIES,
             statuses=PAYMENT_STATUSES,
             errors=form_errors,
@@ -398,7 +483,6 @@ def edit_payment(payment_id: int):
         payment_id=payment_id,
         payment=payment_data,
         orders=orders,
-        customers=customers,
         currencies=CURRENCIES,
         statuses=PAYMENT_STATUSES,
         errors={},
