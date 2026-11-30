@@ -7,7 +7,9 @@ import re
 from flask import Blueprint, abort, flash, redirect, render_template, request, url_for
 from psycopg2 import errors
 
-from db import execute_query, fetch_all, fetch_one
+from audit import write_audit_log
+from db import execute_query, fetch_all, fetch_one, transaction
+from routes.order_items import INCREMENT_PRODUCT_STOCK_SQL, LOCK_ORDER_SQL
 
 orders_bp = Blueprint("orders", __name__, url_prefix="/orders")
 
@@ -106,6 +108,12 @@ ACTIVE_SHIPMENT_COUNT_SQL = (
 
 DELETE_ORDER_SQL = "DELETE FROM orders WHERE order_id = %s"
 
+# One row per product; the fixed product order keeps concurrent restores from deadlocking.
+ORDER_STOCK_TO_RESTORE_SQL = (
+    "SELECT product_id, SUM(quantity) AS quantity FROM order_items "
+    "WHERE order_id = %s GROUP BY product_id ORDER BY product_id"
+)
+
 NON_DELETABLE_STATUSES = ("Shipped", "Delivered")
 
 
@@ -150,6 +158,41 @@ def get_order(order_id: int):
 def get_order_items(order_id: int) -> list:
     """Return the order's line items with product details."""
     return fetch_all(ORDER_ITEMS_SQL, (order_id,))
+
+
+# The helpers below run in the caller's transaction, after _lock_order has locked the order.
+# Line item changes and new shipments wait for that lock.
+
+def _lock_order(cur, order_id: int):
+    """Lock the order row until the transaction ends and return it, or None."""
+    cur.execute(LOCK_ORDER_SQL, (order_id,))
+    return cur.fetchone()
+
+
+def _is_shipped(cur, order: dict) -> bool:
+    """Return whether the locked order has left the warehouse, so its stock must not return."""
+    if order["order_status"] in NON_DELETABLE_STATUSES:
+        return True
+    cur.execute(ACTIVE_SHIPMENT_COUNT_SQL, (order["order_id"],))
+    return cur.fetchone()["total"] > 0
+
+
+def _restore_stock(cur, order_id: int) -> None:
+    """Return the quantities of all line items of the locked order to the product stock."""
+    cur.execute(ORDER_STOCK_TO_RESTORE_SQL, (order_id,))
+    for row in cur.fetchall():
+        # Each UPDATE locks its product, in product_id order.
+        cur.execute(INCREMENT_PRODUCT_STOCK_SQL, (row["quantity"], row["product_id"]))
+
+
+def _set_status(cur, order_id: int, new_status: str) -> None:
+    """Change the locked order's status, restoring its stock when it becomes Cancelled."""
+    if new_status == "Cancelled":
+        _restore_stock(cur, order_id)
+    cur.execute(UPDATE_ORDER_STATUS_SQL, (new_status, order_id))
+    write_audit_log(
+        cur, "orders", "UPDATE", record_id=order_id, details="UPDATE on orders (1 row(s))"
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -288,85 +331,105 @@ ALLOWED_STATUS_TRANSITIONS = {
 @orders_bp.route("/<int:order_id>/status", methods=["GET", "POST"])
 def update_order_status(order_id: int):
     """Change an order's status with a radio button selector and lifecycle transition guard."""
-    order = get_order(order_id)
-    if order is None:
-        abort(404)
-
-    current_status = order["order_status"]
-    allowed_next = ALLOWED_STATUS_TRANSITIONS.get(current_status, ())
-
     if request.method == "POST":
         new_status = request.form.get("order_status", "")
         if new_status not in ORDER_STATUSES:
             flash("Select a valid status.", "danger")
-        elif new_status == current_status:
-            flash(f"Order {order['invoice_no']} is already {new_status}.", "info")
-            return redirect(url_for("orders.list_orders"))
-        elif new_status not in allowed_next:
-            flash(
-                f"Invalid status transition: {current_status} orders cannot be changed to {new_status}.",
-                "danger",
-            )
         else:
-            execute_query(UPDATE_ORDER_STATUS_SQL, (new_status, order_id))
-            flash(f"Order {order['invoice_no']} changed from {current_status} to {new_status}.", "success")
-            return redirect(url_for("orders.list_orders"))
+            changed = False
+            with transaction() as cur:
+                order = _lock_order(cur, order_id)
+                if order is None:
+                    abort(404)
+                current_status = order["order_status"]
+                if new_status == current_status:
+                    flash(f"Order {order['invoice_no']} is already {new_status}.", "info")
+                    return redirect(url_for("orders.list_orders"))
+                if new_status not in ALLOWED_STATUS_TRANSITIONS.get(current_status, ()):
+                    flash(
+                        f"Invalid status transition: {current_status} orders cannot be changed to {new_status}.",
+                        "danger",
+                    )
+                elif new_status == "Cancelled" and _is_shipped(cur, order):
+                    flash(
+                        f"Order {order['invoice_no']} cannot be cancelled because it "
+                        "has an active/delivered shipment.",
+                        "danger",
+                    )
+                else:
+                    _set_status(cur, order_id, new_status)
+                    changed = True
+            if changed:
+                flash(f"Order {order['invoice_no']} changed from {current_status} to {new_status}.", "success")
+                return redirect(url_for("orders.list_orders"))
+
+    # This read only fills the page; saving re-reads the order under lock.
+    order = get_order(order_id)
+    if order is None:
+        abort(404)
 
     return render_template(
         "orders/status.html",
         order=order,
         item_count=len(get_order_items(order_id)),
         statuses=ORDER_STATUSES,
-        allowed_next=allowed_next,
+        allowed_next=ALLOWED_STATUS_TRANSITIONS.get(order["order_status"], ()),
     )
 
 
 @orders_bp.route("/<int:order_id>/cancel", methods=["POST"])
 def cancel_order(order_id: int):
-    """Cancel an order unless it has already been shipped, delivered, or cancelled."""
-    order = get_order(order_id)
-    if order is None:
-        flash(f"Order #{order_id} does not exist.", "warning")
-        return redirect(url_for("orders.list_orders"))
+    """Cancel an order and restore its stock unless it was already shipped, delivered, or cancelled."""
+    with transaction() as cur:
+        order = _lock_order(cur, order_id)
+        if order is None:
+            flash(f"Order #{order_id} does not exist.", "warning")
+            return redirect(url_for("orders.list_orders"))
 
-    if order["order_status"] == "Cancelled":
-        flash(f"Order {order['invoice_no']} is already Cancelled.", "info")
-        return redirect(url_for("orders.list_orders"))
+        if order["order_status"] == "Cancelled":
+            flash(f"Order {order['invoice_no']} is already Cancelled.", "info")
+            return redirect(url_for("orders.list_orders"))
 
-    active_shipments = fetch_one(ACTIVE_SHIPMENT_COUNT_SQL, (order_id,))["total"]
-    if order["order_status"] in NON_DELETABLE_STATUSES or active_shipments:
-        flash(
-            f"Order {order['invoice_no']} cannot be cancelled because it is already "
-            f"{order['order_status'].lower()} or has an active/delivered shipment.",
-            "danger",
-        )
-        return redirect(url_for("orders.list_orders"))
+        if _is_shipped(cur, order):
+            flash(
+                f"Order {order['invoice_no']} cannot be cancelled because it is already "
+                f"{order['order_status'].lower()} or has an active/delivered shipment.",
+                "danger",
+            )
+            return redirect(url_for("orders.list_orders"))
 
-    execute_query(UPDATE_ORDER_STATUS_SQL, ("Cancelled", order_id))
+        _set_status(cur, order_id, "Cancelled")
+
     flash(f"Order {order['invoice_no']} (#{order_id}) has been cancelled.", "success")
     return redirect(url_for("orders.list_orders"))
 
 
 @orders_bp.route("/<int:order_id>/delete", methods=["POST"])
 def delete_order(order_id: int):
-    """Delete an order with safety checks against shipped/delivered orders and active shipments."""
-    order = get_order(order_id)
-    if order is None:
-        flash(f"Order #{order_id} does not exist.", "warning")
-        return redirect(url_for("orders.list_orders"))
-
-    active_shipments = fetch_one(ACTIVE_SHIPMENT_COUNT_SQL, (order_id,))["total"]
-    if order["order_status"] in NON_DELETABLE_STATUSES or active_shipments:
-        flash(
-            f"Order {order['invoice_no']} cannot be deleted because it is "
-            f"{order['order_status'].lower()} or has an active/delivered shipment.",
-            "danger",
-        )
-        return redirect(url_for("orders.list_orders"))
-
+    """Delete an order and restore its stock unless it was shipped or has an active shipment."""
     try:
-        # Related order_items and non-active shipments are removed via ON DELETE CASCADE
-        execute_query(DELETE_ORDER_SQL, (order_id,))
+        with transaction() as cur:
+            order = _lock_order(cur, order_id)
+            if order is None:
+                flash(f"Order #{order_id} does not exist.", "warning")
+                return redirect(url_for("orders.list_orders"))
+
+            if _is_shipped(cur, order):
+                flash(
+                    f"Order {order['invoice_no']} cannot be deleted because it is "
+                    f"{order['order_status'].lower()} or has an active/delivered shipment.",
+                    "danger",
+                )
+                return redirect(url_for("orders.list_orders"))
+
+            # Cancelling has already restored the stock; doing it again would inflate it.
+            if order["order_status"] != "Cancelled":
+                _restore_stock(cur, order_id)
+            # Related order_items and non-active shipments are removed via ON DELETE CASCADE
+            cur.execute(DELETE_ORDER_SQL, (order_id,))
+            write_audit_log(
+                cur, "orders", "DELETE", record_id=order_id, details="DELETE on orders (1 row(s))"
+            )
     except errors.ForeignKeyViolation:
         flash(f"Order {order['invoice_no']} is still referenced by other records and was not deleted.", "danger")
     else:

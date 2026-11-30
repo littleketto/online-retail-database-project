@@ -12,6 +12,7 @@ import secrets
 import subprocess
 import sys
 from contextlib import contextmanager
+from datetime import datetime
 from decimal import Decimal
 from pathlib import Path
 from unittest.mock import Mock, patch
@@ -33,7 +34,7 @@ if not os.environ.get("APP_DB_PASSWORD", "").strip():
     os.environ["APP_DB_PASSWORD"] = secrets.token_hex(24)
 
 from app import create_app
-from routes import auth, export, order_items
+from routes import auth, export, order_items, orders
 
 MAIN_ENTITIES = (
     "customers",
@@ -700,6 +701,162 @@ def check_order_item_stock(app) -> list:
     return errors
 
 
+class FakeOrderDb:
+    """One order with several line items behind the cursor used by orders."""
+
+    def __init__(self, status="Pending", active_shipments=0):
+        self.status = status  # None once the order has been deleted
+        self.active_shipments = active_shipments
+        self.items = [(9, 1), (7, 2), (9, 3)]  # (product_id, quantity)
+        self.stock = {7: 31, 9: 50}
+        self.audit = []
+        self.queries = []
+        self.fail_on = None
+        self.open = False
+        self._rows = []
+
+    @contextmanager
+    def transaction(self):
+        saved = (self.status, dict(self.stock), list(self.audit))
+        self.queries.clear()
+        self.open = True
+        try:
+            yield self
+        except Exception:
+            self.status, self.stock, self.audit = saved
+            raise
+        finally:
+            self.open = False
+
+    def fetchone(self):
+        return self._rows[0] if self._rows else None
+
+    def fetchall(self):
+        return self._rows
+
+    def execute(self, query, params=None):
+        if not self.open:
+            raise AssertionError(f"Query outside the transaction: {query}")
+        self.queries.append((query, params))
+        self._rows = []
+        if query == self.fail_on:
+            raise psycopg2.errors.ForeignKeyViolation("still referenced")
+        if query == orders.LOCK_ORDER_SQL:
+            if self.status is not None:
+                self._rows = [{"order_id": 1, "invoice_no": "INV-1", "order_status": self.status}]
+        elif query == orders.ACTIVE_SHIPMENT_COUNT_SQL:
+            self._rows = [{"total": self.active_shipments}]
+        elif query == orders.ORDER_STOCK_TO_RESTORE_SQL:
+            # ON DELETE CASCADE removes the items together with the order.
+            totals = {}
+            for product_id, quantity in self.items if self.status is not None else ():
+                totals[product_id] = totals.get(product_id, 0) + quantity
+            self._rows = [{"product_id": key, "quantity": totals[key]} for key in sorted(totals)]
+        elif query == orders.INCREMENT_PRODUCT_STOCK_SQL:
+            self.stock[params[1]] += params[0]
+        elif query == orders.UPDATE_ORDER_STATUS_SQL:
+            self.status = params[0]
+        elif query == orders.DELETE_ORDER_SQL:
+            self.status = None
+        elif "INSERT INTO audit_logs" in query:
+            self.audit.append(params[:3])
+        else:
+            raise AssertionError(f"Unexpected query: {query}")
+
+
+def check_order_stock_restore(app) -> list:
+    """Verify cancelling or deleting an order restores its stock exactly once, atomically."""
+    errors = []
+    users = FakeUsersTable()
+    client = app.test_client()
+    open_session(client, users.add("order_admin", "admin"))
+
+    cancel = ("/orders/1/cancel", {})
+    status_cancel = ("/orders/1/status", {"order_status": "Cancelled"})
+    delete = ("/orders/1/delete", {})
+    before = {7: 31, 9: 50}
+    restored = {7: 33, 9: 54}
+
+    def expect(db, action, status, stock, case, code=302):
+        url, form = action
+        unlocked = AssertionError("Query outside the transaction")
+        # get_order only fills the status page, which is shown again after a rejected change.
+        page_order = {
+            "order_id": 1,
+            "customer_id": 1,
+            "invoice_no": "INV-1",
+            "order_status": db.status,
+            "order_date": datetime(2026, 1, 1),
+            "payment_method": "PayPal",
+            "total_amount": Decimal("1.00"),
+            "first_name": "A",
+            "last_name": "B",
+        }
+        with patch.multiple(
+            orders,
+            transaction=db.transaction,
+            get_order=Mock(return_value=page_order),
+            get_order_items=Mock(return_value=[]),
+            fetch_one=Mock(side_effect=unlocked),
+            execute_query=Mock(side_effect=unlocked),
+        ):
+            try:
+                got = client.post(url, data=form).status_code
+            except AssertionError as exc:
+                errors.append(f"{case}: {exc}")
+                return
+        if (got, db.status, db.stock) != (code, status, stock):
+            errors.append(
+                f"{case}: expected {code}/{status}/{stock}, got {got}/{db.status}/{db.stock}."
+            )
+        if not db.queries or db.queries[0][0] != orders.LOCK_ORDER_SQL:
+            errors.append(f"{case}: the order is not locked first.")
+
+    with users.patched():
+        for name, action in (("Cancel", cancel), ("Cancel via status form", status_cancel)):
+            db = FakeOrderDb()
+            expect(db, action, "Cancelled", restored, name)
+            touched = [p[1] for q, p in db.queries if q == orders.INCREMENT_PRODUCT_STOCK_SQL]
+            if touched != [7, 9]:
+                errors.append(f"{name}: products are not locked in product_id order: {touched}")
+            if db.audit != [("orders", "UPDATE", 1)]:
+                errors.append(f"{name}: wrong audit entries: {db.audit}")
+            expect(db, action, "Cancelled", restored, f"Repeated {name}")
+            expect(db, delete, None, restored, f"Delete after {name}")
+
+        db = FakeOrderDb()
+        expect(db, delete, None, restored, "Delete")
+        if db.audit != [("orders", "DELETE", 1)]:
+            errors.append(f"Delete: wrong audit entries: {db.audit}")
+        expect(db, delete, None, restored, "Repeated delete")
+        expect(db, cancel, None, restored, "Cancel after delete")
+        expect(db, status_cancel, None, restored, "Status form after delete", 404)
+
+        for status in ("Shipped", "Delivered"):
+            expect(FakeOrderDb(status), cancel, status, before, f"Cancel {status}")
+            expect(FakeOrderDb(status), delete, status, before, f"Delete {status}")
+            expect(FakeOrderDb(status), status_cancel, status, before, f"Status form {status}", 200)
+        for action, code in ((cancel, 302), (delete, 302), (status_cancel, 200)):
+            db = FakeOrderDb(active_shipments=1)
+            expect(db, action, "Pending", before, f"Active shipment, {action[0]}", code)
+
+        process = ("/orders/1/status", {"order_status": "Processing"})
+        expect(FakeOrderDb(), process, "Processing", before, "Pending to Processing")
+        expect(FakeOrderDb("Cancelled"), process, "Cancelled", before, "Reopening", 200)
+
+        # The restored stock must be rolled back together with a failed DELETE.
+        db = FakeOrderDb()
+        db.fail_on = orders.DELETE_ORDER_SQL
+        expect(db, delete, "Pending", before, "Failed delete")
+
+    if not orders.LOCK_ORDER_SQL.endswith("FOR UPDATE"):
+        errors.append("orders.LOCK_ORDER_SQL does not lock the row.")
+    if not orders.ORDER_STOCK_TO_RESTORE_SQL.endswith("ORDER BY product_id"):
+        errors.append("The stock to restore is not read in product_id order.")
+
+    return errors
+
+
 def _node_mentions_request(node: ast.AST) -> bool:
     for child in ast.walk(node):
         if isinstance(child, ast.Name) and child.id == "request":
@@ -797,62 +954,67 @@ def main() -> int:
 
     all_errors = []
 
-    print("[1/12]Checking blueprint and CRUD route registration...")
+    print("[1/13]Checking blueprint and CRUD route registration...")
     bp_errors = check_blueprints_and_routes(app)
     all_errors.extend(bp_errors)
     print("  PASS" if not bp_errors else f"  FAIL ({len(bp_errors)} issue(s))")
 
-    print("[2/12]Checking /health, /login, and /logout session flow...")
+    print("[2/13]Checking /health, /login, and /logout session flow...")
     auth_errors = check_auth_and_health(app)
     all_errors.extend(auth_errors)
     print("  PASS" if not auth_errors else f"  FAIL ({len(auth_errors)} issue(s))")
 
-    print("[3/12]Running static SQL injection safety checks...")
+    print("[3/13]Running static SQL injection safety checks...")
     sql_errors = check_sql_safety()
     all_errors.extend(sql_errors)
     print("  PASS" if not sql_errors else f"  FAIL ({len(sql_errors)} issue(s))")
 
-    print("[4/12]Checking that FLASK_SECRET_KEY is mandatory...")
+    print("[4/13]Checking that FLASK_SECRET_KEY is mandatory...")
     key_errors = check_secret_key_required()
     all_errors.extend(key_errors)
     print("  PASS" if not key_errors else f"  FAIL ({len(key_errors)} issue(s))")
 
-    print("[5/12]Checking first-admin bootstrap and absence of default credentials...")
+    print("[5/13]Checking first-admin bootstrap and absence of default credentials...")
     bootstrap_errors = check_admin_bootstrap(app)
     all_errors.extend(bootstrap_errors)
     print("  PASS" if not bootstrap_errors else f"  FAIL ({len(bootstrap_errors)} issue(s))")
 
-    print("[6/12] Checking login on read pages and role limits on exports...")
+    print("[6/13] Checking login on read pages and role limits on exports...")
     access_errors = check_read_access(app)
     all_errors.extend(access_errors)
     print("  PASS" if not access_errors else f"  FAIL ({len(access_errors)} issue(s))")
 
-    print("[7/12] Checking reserved and duplicate usernames on registration...")
+    print("[7/13] Checking reserved and duplicate usernames on registration...")
     register_errors = check_registration(app)
     all_errors.extend(register_errors)
     print("  PASS" if not register_errors else f"  FAIL ({len(register_errors)} issue(s))")
 
-    print("[8/12] Checking that open sessions follow role, deletion and password changes...")
+    print("[8/13] Checking that open sessions follow role, deletion and password changes...")
     session_errors = check_session_revocation(app)
     all_errors.extend(session_errors)
     print("  PASS" if not session_errors else f"  FAIL ({len(session_errors)} issue(s))")
 
-    print("[9/12] Checking that debug mode is off by default...")
+    print("[9/13] Checking that debug mode is off by default...")
     debug_errors = check_debug_default()
     all_errors.extend(debug_errors)
     print("  PASS" if not debug_errors else f"  FAIL ({len(debug_errors)} issue(s))")
 
-    print("[10/12] Checking the custom 404 and 500 pages...")
+    print("[10/13] Checking the custom 404 and 500 pages...")
     page_errors = check_error_pages()
     all_errors.extend(page_errors)
     print("  PASS" if not page_errors else f"  FAIL ({len(page_errors)} issue(s))")
 
-    print("[11/12] Checking that line item changes keep the stock consistent...")
+    print("[11/13] Checking that line item changes keep the stock consistent...")
     stock_errors = check_order_item_stock(app)
     all_errors.extend(stock_errors)
     print("  PASS" if not stock_errors else f"  FAIL ({len(stock_errors)} issue(s))")
 
-    print("[12/12] Checking live database endpoints (if PostgreSQL is running)...")
+    print("[12/13] Checking that cancelled and deleted orders return their stock...")
+    restore_errors = check_order_stock_restore(app)
+    all_errors.extend(restore_errors)
+    print("  PASS" if not restore_errors else f"  FAIL ({len(restore_errors)} issue(s))")
+
+    print("[13/13] Checking live database endpoints (if PostgreSQL is running)...")
     live_errors, live_msg = check_live_db_endpoints(app)
     all_errors.extend(live_errors)
     print(f"  {live_msg}")
