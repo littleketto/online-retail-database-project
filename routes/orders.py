@@ -186,13 +186,30 @@ def _restore_stock(cur, order_id: int) -> None:
 
 
 def _set_status(cur, order_id: int, new_status: str) -> None:
-    """Change the locked order's status, restoring its stock when it becomes Cancelled."""
-    if new_status == "Cancelled":
-        _restore_stock(cur, order_id)
+    """Write the locked order's new status. Cancelling must go through _cancel_order instead."""
     cur.execute(UPDATE_ORDER_STATUS_SQL, (new_status, order_id))
     write_audit_log(
         cur, "orders", "UPDATE", record_id=order_id, details="UPDATE on orders (1 row(s))"
     )
+
+
+def _cancel_order(cur, order: dict) -> tuple:
+    """Cancel the locked order and restore its stock, unless it is cancelled or shipped already.
+
+    Every route that cancels an order must use this. Returns the (message, category) to flash
+    after the transaction; the category is "success" only if the order was cancelled now.
+    """
+    if order["order_status"] == "Cancelled":
+        return f"Order {order['invoice_no']} is already Cancelled.", "info"
+    if _is_shipped(cur, order):
+        return (
+            f"Order {order['invoice_no']} cannot be cancelled because it was already shipped "
+            "or has an active/delivered shipment.",
+            "danger",
+        )
+    _restore_stock(cur, order["order_id"])
+    _set_status(cur, order["order_id"], "Cancelled")
+    return f"Order {order['invoice_no']} (#{order['order_id']}) has been cancelled.", "success"
 
 
 # ---------------------------------------------------------------------------
@@ -324,7 +341,7 @@ ALLOWED_STATUS_TRANSITIONS = {
     "Processing": ("Shipped", "Delivered", "Cancelled"),
     "Shipped": ("Delivered",),
     "Delivered": (),
-    "Cancelled": (),
+    "Cancelled": (),  # Final: the stock was already returned, so the order cannot be reopened.
 }
 
 
@@ -336,31 +353,27 @@ def update_order_status(order_id: int):
         if new_status not in ORDER_STATUSES:
             flash("Select a valid status.", "danger")
         else:
-            changed = False
             with transaction() as cur:
                 order = _lock_order(cur, order_id)
                 if order is None:
                     abort(404)
                 current_status = order["order_status"]
-                if new_status == current_status:
-                    flash(f"Order {order['invoice_no']} is already {new_status}.", "info")
-                    return redirect(url_for("orders.list_orders"))
-                if new_status not in ALLOWED_STATUS_TRANSITIONS.get(current_status, ()):
-                    flash(
-                        f"Invalid status transition: {current_status} orders cannot be changed to {new_status}.",
-                        "danger",
+                if new_status == "Cancelled":
+                    message, category = _cancel_order(cur, order)
+                elif new_status == current_status:
+                    message, category = f"Order {order['invoice_no']} is already {new_status}.", "info"
+                elif new_status not in ALLOWED_STATUS_TRANSITIONS.get(current_status, ()):
+                    message = (
+                        f"Invalid status transition: {current_status} orders cannot be "
+                        f"changed to {new_status}."
                     )
-                elif new_status == "Cancelled" and _is_shipped(cur, order):
-                    flash(
-                        f"Order {order['invoice_no']} cannot be cancelled because it "
-                        "has an active/delivered shipment.",
-                        "danger",
-                    )
+                    category = "danger"
                 else:
                     _set_status(cur, order_id, new_status)
-                    changed = True
-            if changed:
-                flash(f"Order {order['invoice_no']} changed from {current_status} to {new_status}.", "success")
+                    message = f"Order {order['invoice_no']} changed from {current_status} to {new_status}."
+                    category = "success"
+            flash(message, category)
+            if category != "danger":
                 return redirect(url_for("orders.list_orders"))
 
     # This read only fills the page; saving re-reads the order under lock.
@@ -386,21 +399,9 @@ def cancel_order(order_id: int):
             flash(f"Order #{order_id} does not exist.", "warning")
             return redirect(url_for("orders.list_orders"))
 
-        if order["order_status"] == "Cancelled":
-            flash(f"Order {order['invoice_no']} is already Cancelled.", "info")
-            return redirect(url_for("orders.list_orders"))
+        message, category = _cancel_order(cur, order)
 
-        if _is_shipped(cur, order):
-            flash(
-                f"Order {order['invoice_no']} cannot be cancelled because it is already "
-                f"{order['order_status'].lower()} or has an active/delivered shipment.",
-                "danger",
-            )
-            return redirect(url_for("orders.list_orders"))
-
-        _set_status(cur, order_id, "Cancelled")
-
-    flash(f"Order {order['invoice_no']} (#{order_id}) has been cancelled.", "success")
+    flash(message, category)
     return redirect(url_for("orders.list_orders"))
 
 

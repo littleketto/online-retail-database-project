@@ -778,7 +778,9 @@ def check_order_stock_restore(app) -> list:
     restored = {7: 33, 9: 54}
 
     def expect(db, action, status, stock, case, code=302):
+        """Post the action, check its outcome and return the flashed (message, category) pairs."""
         url, form = action
+        flash = Mock()
         unlocked = AssertionError("Query outside the transaction")
         # get_order only fills the status page, which is shown again after a rejected change.
         page_order = {
@@ -799,18 +801,20 @@ def check_order_stock_restore(app) -> list:
             get_order_items=Mock(return_value=[]),
             fetch_one=Mock(side_effect=unlocked),
             execute_query=Mock(side_effect=unlocked),
+            flash=flash,
         ):
             try:
                 got = client.post(url, data=form).status_code
             except AssertionError as exc:
                 errors.append(f"{case}: {exc}")
-                return
+                return []
         if (got, db.status, db.stock) != (code, status, stock):
             errors.append(
                 f"{case}: expected {code}/{status}/{stock}, got {got}/{db.status}/{db.stock}."
             )
         if not db.queries or db.queries[0][0] != orders.LOCK_ORDER_SQL:
             errors.append(f"{case}: the order is not locked first.")
+        return [call.args for call in flash.call_args_list]
 
     with users.patched():
         for name, action in (("Cancel", cancel), ("Cancel via status form", status_cancel)):
@@ -842,7 +846,37 @@ def check_order_stock_restore(app) -> list:
 
         process = ("/orders/1/status", {"order_status": "Processing"})
         expect(FakeOrderDb(), process, "Processing", before, "Pending to Processing")
-        expect(FakeOrderDb("Cancelled"), process, "Cancelled", before, "Reopening", 200)
+
+        # The stock of a cancelled order was returned, so no other status may follow.
+        for target in orders.ORDER_STATUSES:
+            if target != "Cancelled":
+                db = FakeOrderDb("Cancelled")
+                reopen = ("/orders/1/status", {"order_status": target})
+                flashed = expect(db, reopen, "Cancelled", before, f"Cancelled to {target}", 200)
+                if [category for _, category in flashed] != ["danger"] or db.audit:
+                    errors.append(f"Cancelled to {target} is not refused: {flashed}, {db.audit}")
+
+        # Both routes must apply the same cancellation rules in every situation.
+        for status in orders.ORDER_STATUSES:
+            for shipments in (0, 1):
+                case = f"Cancelling {status} with {shipments} active shipment(s)"
+                if status == "Cancelled":
+                    category, after, stock = "info", status, before
+                elif shipments or status in ("Shipped", "Delivered"):
+                    category, after, stock = "danger", status, before
+                else:
+                    category, after, stock = "success", "Cancelled", restored
+                results = []
+                for action in (cancel, status_cancel):
+                    db = FakeOrderDb(status, shipments)
+                    # Only the status form shows its page again after a refusal.
+                    code = 200 if action is status_cancel and category == "danger" else 302
+                    flashed = expect(db, action, after, stock, f"{case}, {action[0]}", code)
+                    if [flashed_category for _, flashed_category in flashed] != [category]:
+                        errors.append(f"{case}, {action[0]}: expected {category}, got {flashed}")
+                    results.append((flashed, db.queries, db.audit))
+                if results[0] != results[1]:
+                    errors.append(f"{case}: /cancel and /status behave differently: {results}")
 
         # The restored stock must be rolled back together with a failed DELETE.
         db = FakeOrderDb()
