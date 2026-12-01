@@ -332,3 +332,32 @@ CREATE TRIGGER trg_order_items_sync_total
 AFTER INSERT OR UPDATE OR DELETE ON order_items
 FOR EACH ROW
 EXECUTE FUNCTION fn_sync_order_total();
+
+-- =========================================================
+-- PL/pgSQL Stored Function: Customer Loyalty Tier
+-- Classifies a customer into VIP / Gold / Silver / Standard
+-- based on total non-cancelled order spend
+-- =========================================================
+
+CREATE OR REPLACE FUNCTION fn_customer_tier(p_customer_id INTEGER)
+RETURNS VARCHAR(20) AS $$
+DECLARE
+    v_total NUMERIC(12, 2);
+BEGIN
+    SELECT COALESCE(SUM(total_amount), 0.00)
+    INTO v_total
+    FROM orders
+    WHERE customer_id = p_customer_id
+      AND order_status <> 'Cancelled';
+
+    IF v_total >= 2500.00 THEN
+        RETURN 'VIP';
+    ELSIF v_total >= 1000.00 THEN
+        RETURN 'Gold';
+    ELSIF v_total >= 300.00 THEN
+        RETURN 'Silver';
+    ELSE
+        RETURN 'Standard';
+    END IF;
+END;
+$$ LANGUAGE plpgsql STABLE;
