@@ -22,7 +22,7 @@
 ---
 
 ## Phase 2: Data Extraction, Cleaning & Seeding
-- [ ] **11.** `feat(data): create dataset reader module to parse online_retail_II.xlsx`
+- [x] **11.** `feat(data): create dataset reader module to parse online_retail_II.xlsx`
 - [ ] **12.** `feat(data): implement data cleaning to filter cancellations and null customer ids`
 - [ ] **13.** `feat(data): implement SQL seed generator for categories and suppliers`
 - [ ] **14.** `feat(data): implement SQL seed generator for customers with realistic contact info`
