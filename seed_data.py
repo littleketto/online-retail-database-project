@@ -80,6 +80,31 @@ def read_dataset(path: str = DATASET_PATH, sheet_names=None, limit=None) -> list
     return rows
 
 
+def clean_dataset(rows: list) -> list:
+    """
+    Drop rows that cannot be loaded into the schema.
+
+    Removed rows:
+      - cancelled invoices (invoice numbers starting with 'C')
+      - rows without a customer id
+      - rows with non-positive quantity or price (order_items CHECK constraints)
+      - rows missing an invoice number, stock code or invoice date
+    """
+    cleaned = []
+    for row in rows:
+        if not row["invoice_no"] or row["invoice_no"].upper().startswith("C"):
+            continue
+        if row["customer_id"] is None:
+            continue
+        if row["quantity"] <= 0 or row["unit_price"] <= 0:
+            continue
+        if not row["stock_code"] or row["invoice_date"] is None:
+            continue
+        cleaned.append(row)
+    return cleaned
+
+
 if __name__ == "__main__":
-    for item in read_dataset(limit=5):
-        print(item)
+    raw_rows = read_dataset()
+    clean_rows = clean_dataset(raw_rows)
+    print(f"Read {len(raw_rows)} rows, kept {len(clean_rows)} after cleaning.")
