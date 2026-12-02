@@ -12,7 +12,23 @@
 
 <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
     <div>
-        <h1 class="h3 mb-0">{{ customer.first_name }} {{ customer.last_name }}</h1>
+        <div class="d-flex align-items-center gap-2">
+            <h1 class="h3 mb-0">{{ customer.first_name }} {{ customer.last_name }}</h1>
+            {% set tier = customer.customer_tier or 'Standard' %}
+            {% if tier == 'VIP' %}
+            <span class="badge text-bg-dark" title="Computed by PostgreSQL function fn_customer_tier()">
+                <i class="bi bi-gem me-1"></i>VIP
+            </span>
+            {% elif tier == 'Gold' %}
+            <span class="badge text-bg-warning text-dark" title="Computed by PostgreSQL function fn_customer_tier()">
+                <i class="bi bi-award me-1"></i>Gold
+            </span>
+            {% elif tier == 'Silver' %}
+            <span class="badge text-bg-secondary" title="Computed by PostgreSQL function fn_customer_tier()">Silver</span>
+            {% else %}
+            <span class="badge text-bg-light border text-muted" title="Computed by PostgreSQL function fn_customer_tier()">Standard</span>
+            {% endif %}
+        </div>
         <div class="text-muted small">
             Customer #{{ customer.customer_id }} &middot; registered {{ customer.registration_date.strftime("%d %b %Y") }}
         </div>

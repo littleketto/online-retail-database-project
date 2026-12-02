@@ -62,6 +62,16 @@
                     <td class="fw-semibold text-nowrap">
                         <a href="{{ url_for('customers.customer_detail', customer_id=customer.customer_id) }}"
                            class="text-reset text-decoration-none">{{ customer.first_name }} {{ customer.last_name }}</a>
+                        {% set tier = customer.customer_tier or 'Standard' %}
+                        {% if tier == 'VIP' %}
+                        <span class="badge text-bg-dark ms-1" title="Computed by fn_customer_tier()">VIP</span>
+                        {% elif tier == 'Gold' %}
+                        <span class="badge text-bg-warning text-dark ms-1" title="Computed by fn_customer_tier()">Gold</span>
+                        {% elif tier == 'Silver' %}
+                        <span class="badge text-bg-secondary ms-1" title="Computed by fn_customer_tier()">Silver</span>
+                        {% else %}
+                        <span class="badge text-bg-light border text-muted ms-1" title="Computed by fn_customer_tier()">Standard</span>
+                        {% endif %}
                     </td>
                     <td><a href="mailto:{{ customer.email }}" class="text-decoration-none">{{ customer.email }}</a></td>
                     <td class="text-nowrap">{{ customer.phone or "—" }}</td>

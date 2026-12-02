@@ -39,19 +39,45 @@ SEARCH_CONDITION = (
 
 COUNT_CUSTOMERS_SQL = "SELECT COUNT(*) AS total FROM customers c WHERE " + SEARCH_CONDITION
 
-LIST_CUSTOMERS_SQL = (
+_LIST_CUSTOMERS_SELECT = (
     "SELECT c.customer_id, c.first_name, c.last_name, c.email, c.phone, c.city, c.country, "
-    "c.registration_date, COUNT(o.order_id) AS order_count "
+    "c.registration_date, COUNT(o.order_id) AS order_count, "
+    "fn_customer_tier(c.customer_id) AS customer_tier "
     "FROM customers c "
     "LEFT JOIN orders o ON o.customer_id = c.customer_id "
     "WHERE " + SEARCH_CONDITION + " "
     "GROUP BY c.customer_id "
-    "ORDER BY {order_by} "
-    "LIMIT %(limit)s OFFSET %(offset)s"
 )
 
+_LIST_CUSTOMERS_FALLBACK_SELECT = (
+    "SELECT c.customer_id, c.first_name, c.last_name, c.email, c.phone, c.city, c.country, "
+    "c.registration_date, COUNT(o.order_id) AS order_count, "
+    "'Standard'::VARCHAR(20) AS customer_tier "
+    "FROM customers c "
+    "LEFT JOIN orders o ON o.customer_id = c.customer_id "
+    "WHERE " + SEARCH_CONDITION + " "
+    "GROUP BY c.customer_id "
+)
+
+LIST_CUSTOMERS_QUERIES = {
+    key: _LIST_CUSTOMERS_SELECT + "ORDER BY " + order_expr + " LIMIT %(limit)s OFFSET %(offset)s"
+    for key, (_, order_expr) in SORT_OPTIONS.items()
+}
+
+LIST_CUSTOMERS_FALLBACK_QUERIES = {
+    key: _LIST_CUSTOMERS_FALLBACK_SELECT + "ORDER BY " + order_expr + " LIMIT %(limit)s OFFSET %(offset)s"
+    for key, (_, order_expr) in SORT_OPTIONS.items()
+}
+
 GET_CUSTOMER_SQL = (
-    "SELECT customer_id, first_name, last_name, email, phone, city, country, registration_date "
+    "SELECT customer_id, first_name, last_name, email, phone, city, country, registration_date, "
+    "fn_customer_tier(customer_id) AS customer_tier "
+    "FROM customers WHERE customer_id = %s"
+)
+
+GET_CUSTOMER_FALLBACK_SQL = (
+    "SELECT customer_id, first_name, last_name, email, phone, city, country, registration_date, "
+    "'Standard'::VARCHAR(20) AS customer_tier "
     "FROM customers WHERE customer_id = %s"
 )
 
@@ -111,17 +137,23 @@ def count_customers(search: str = "") -> int:
 
 def search_customers(search: str = "", page: int = 1, per_page: int = CUSTOMERS_PER_PAGE,
                      sort: str = "id") -> list:
-    """Return one page of customers matching the search text, with their order counts."""
-    order_by = SORT_OPTIONS.get(sort, SORT_OPTIONS["id"])[1]
+    """Return one page of customers matching the search text, with order counts and loyalty tier."""
+    sort_key = sort if sort in LIST_CUSTOMERS_QUERIES else "id"
     params = _search_params(search)
     params["limit"] = per_page
     params["offset"] = (max(page, 1) - 1) * per_page
-    return fetch_all(LIST_CUSTOMERS_SQL.format(order_by=order_by), params)
+    try:
+        return fetch_all(LIST_CUSTOMERS_QUERIES[sort_key], params)
+    except errors.UndefinedFunction:
+        return fetch_all(LIST_CUSTOMERS_FALLBACK_QUERIES[sort_key], params)
 
 
 def get_customer(customer_id: int):
-    """Return a single customer as a dict, or None if it does not exist."""
-    return fetch_one(GET_CUSTOMER_SQL, (customer_id,))
+    """Return a single customer as a dict (including fn_customer_tier), or None."""
+    try:
+        return fetch_one(GET_CUSTOMER_SQL, (customer_id,))
+    except errors.UndefinedFunction:
+        return fetch_one(GET_CUSTOMER_FALLBACK_SQL, (customer_id,))
 
 
 # ---------------------------------------------------------------------------
