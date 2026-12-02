@@ -4,12 +4,17 @@ Online Retail II dataset seeder.
 Reads online_retail_II.xlsx and prepares its rows for seeding PostgreSQL with raw SQL.
 """
 import os
+import random
 
 from openpyxl import load_workbook
 
 from config import BASE_DIR
+from db import transaction
 
 DATASET_PATH = os.path.join(BASE_DIR, "online_retail_II.xlsx")
+
+# Fixed seed so every teammate generates the same seed data
+RANDOM_SEED = 42
 
 # Column headers exactly as they appear in the original dataset
 EXPECTED_COLUMNS = (
@@ -104,7 +109,118 @@ def clean_dataset(rows: list) -> list:
     return cleaned
 
 
+# ---------------------------------------------------------------------------
+# Categories & suppliers seed generator
+# ---------------------------------------------------------------------------
+
+DEFAULT_TAX_RATE = 0.18
+
+# (category_name, department, description)
+CATEGORIES = (
+    ("Christmas Decorations", "Seasonal", "Baubles, lights, ornaments and festive decorations"),
+    ("Home Decor", "Home", "Signs, frames, clocks and decorative accessories"),
+    ("Kitchen & Dining", "Home", "Mugs, plates, cake stands and baking accessories"),
+    ("Bags & Storage", "Home", "Jumbo bags, lunch bags, boxes and storage tins"),
+    ("Candles & Lighting", "Home", "Candles, T-light holders and lanterns"),
+    ("Stationery & Cards", "Gifts", "Greeting cards, wrapping paper, notebooks and pens"),
+    ("Toys & Games", "Gifts", "Children's toys, games and party supplies"),
+    ("Garden & Outdoor", "Home", "Planters, garden tools and outdoor accessories"),
+    ("Jewellery & Accessories", "Fashion", "Necklaces, bracelets, hair accessories and purses"),
+    ("Miscellaneous", "General", "Products that do not match a specific category"),
+)
+
+SUPPLIER_NAME_PREFIXES = (
+    "Albion", "Northgate", "Crown", "Harbour", "Meadowbrook", "Oakridge",
+    "Silverline", "Brightwell", "Thames", "Kingsway", "Evergreen", "Pioneer",
+)
+SUPPLIER_NAME_SUFFIXES = ("Trading", "Supplies", "Imports", "Wholesale", "Crafts", "Homeware")
+
+# country -> international dialling code
+SUPPLIER_COUNTRIES = {
+    "United Kingdom": "44",
+    "Germany": "49",
+    "France": "33",
+    "Netherlands": "31",
+    "Spain": "34",
+    "Italy": "39",
+    "Belgium": "32",
+    "Portugal": "351",
+    "Denmark": "45",
+    "Poland": "48",
+    "China": "86",
+    "India": "91",
+}
+
+CONTACT_FIRST_NAMES = (
+    "James", "Emma", "Oliver", "Sophie", "Thomas", "Charlotte",
+    "Lukas", "Camille", "Daan", "Lucia", "Marco", "Anna",
+)
+CONTACT_LAST_NAMES = (
+    "Smith", "Taylor", "Brown", "Wilson", "Evans", "Walker",
+    "Muller", "Dubois", "de Vries", "Garcia", "Rossi", "Nowak",
+)
+
+
+def generate_category_seed() -> list:
+    """Return (query, params) pairs that insert the product categories."""
+    query = (
+        "INSERT INTO categories "
+        "(category_name, description, department, tax_rate, display_order, is_active) "
+        "VALUES (%s, %s, %s, %s, %s, %s) "
+        "ON CONFLICT DO NOTHING"
+    )
+    return [
+        (query, (name, description, department, DEFAULT_TAX_RATE, order, True))
+        for order, (name, department, description) in enumerate(CATEGORIES, start=1)
+    ]
+
+
+def generate_supplier_seed(count: int = len(SUPPLIER_NAME_PREFIXES), seed: int = RANDOM_SEED) -> list:
+    """Return (query, params) pairs that insert deterministic, realistic suppliers."""
+    if not 0 < count <= len(SUPPLIER_NAME_PREFIXES):
+        raise ValueError(f"count must be between 1 and {len(SUPPLIER_NAME_PREFIXES)}")
+
+    rng = random.Random(seed)
+    countries = list(SUPPLIER_COUNTRIES)
+    query = (
+        "INSERT INTO suppliers "
+        "(company_name, contact_name, contact_email, contact_phone, country, lead_time_days) "
+        "VALUES (%s, %s, %s, %s, %s, %s) "
+        "ON CONFLICT DO NOTHING"
+    )
+
+    statements = []
+    for i, prefix in enumerate(SUPPLIER_NAME_PREFIXES[:count]):
+        company_name = f"{prefix} {rng.choice(SUPPLIER_NAME_SUFFIXES)} Ltd"
+        first_name = rng.choice(CONTACT_FIRST_NAMES)
+        last_name = rng.choice(CONTACT_LAST_NAMES)
+        country = countries[i % len(countries)]
+
+        domain = prefix.lower() + ".example.com"
+        email = f"{first_name.lower()}.{last_name.lower().replace(' ', '')}@{domain}"
+        phone = f"+{SUPPLIER_COUNTRIES[country]} {rng.randint(100, 999)} {rng.randint(1000000, 9999999)}"
+        # Domestic suppliers deliver faster than overseas ones
+        lead_time_days = rng.randint(2, 7) if country == "United Kingdom" else rng.randint(7, 30)
+
+        statements.append(
+            (query, (company_name, f"{first_name} {last_name}", email, phone, country, lead_time_days))
+        )
+    return statements
+
+
+def run_seed_statements(statements: list) -> int:
+    """Execute (query, params) pairs inside a single transaction and return how many ran."""
+    with transaction() as cur:
+        for query, params in statements:
+            cur.execute(query, params)
+    return len(statements)
+
+
 if __name__ == "__main__":
     raw_rows = read_dataset()
     clean_rows = clean_dataset(raw_rows)
     print(f"Read {len(raw_rows)} rows, kept {len(clean_rows)} after cleaning.")
+
+    category_count = run_seed_statements(generate_category_seed())
+    supplier_count = run_seed_statements(generate_supplier_seed())
+    print(f"Seeded {category_count} categories and {supplier_count} suppliers.")
