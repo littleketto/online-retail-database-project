@@ -143,10 +143,13 @@
                     <div class="mb-3">
                         <label for="add_product_id" class="form-label">Product <span class="text-danger">*</span></label>
                         <select id="add_product_id" name="product_id" class="form-select" required>
-                            <option value="" data-price="">Select a product...</option>
+                            <option value="" data-price="" data-stock="">Select a product...</option>
                             {% for p in products %}
-                            <option value="{{ p.product_id }}" data-price="{{ '%.2f'|format(p.unit_price) }}">
-                                [{{ p.stock_code }}] {{ p.product_name }} — &pound;{{ "{:,.2f}".format(p.unit_price) }} (Stock: {{ p.stock_quantity }})
+                            <option value="{{ p.product_id }}"
+                                    data-price="{{ '%.2f'|format(p.unit_price) }}"
+                                    data-stock="{{ p.stock_quantity }}"
+                                    {% if p.stock_quantity == 0 %}disabled{% endif %}>
+                                [{{ p.stock_code }}] {{ p.product_name }} — &pound;{{ "{:,.2f}".format(p.unit_price) }} (Stock: {{ p.stock_quantity }}{% if p.stock_quantity == 0 %} - Out of stock{% endif %})
                             </option>
                             {% endfor %}
                         </select>
@@ -158,6 +161,7 @@
                             <label for="add_quantity" class="form-label">Qty <span class="text-danger">*</span></label>
                             <input type="number" id="add_quantity" name="quantity" class="form-control"
                                    min="1" step="1" value="1" required>
+                            <div id="add_stock_hint" class="form-text small"></div>
                         </div>
                         <div class="col-4">
                             <label for="add_unit_price" class="form-label">Unit Price (&pound;) <span class="text-danger">*</span></label>
@@ -203,6 +207,7 @@
     const priceInput = document.getElementById("add_unit_price");
     const discountInput = document.getElementById("add_discount_rate");
     const preview = document.getElementById("add_line_total_preview");
+    const stockHint = document.getElementById("add_stock_hint");
 
     if (!productSelect || !qtyInput || !priceInput || !discountInput || !preview) return;
 
@@ -212,13 +217,31 @@
         const discount = Math.min(Math.max(parseFloat(discountInput.value) || 0, 0), 1);
         const total = Math.max(qty * price * (1 - discount), 0);
         preview.textContent = "\u00a3" + total.toFixed(2);
+
+        const maxStock = parseInt(qtyInput.getAttribute("max"), 10);
+        if (stockHint && !Number.isNaN(maxStock)) {
+            if (qty > maxStock) {
+                stockHint.textContent = "Exceeds stock (" + maxStock + " max)";
+                stockHint.className = "form-text small text-danger fw-semibold";
+            } else {
+                stockHint.textContent = "Available: " + maxStock;
+                stockHint.className = "form-text small text-muted";
+            }
+        }
     }
 
     productSelect.addEventListener("change", function () {
         const selected = productSelect.options[productSelect.selectedIndex];
         const price = selected ? selected.getAttribute("data-price") : "";
+        const stock = selected ? selected.getAttribute("data-stock") : "";
         if (price) {
             priceInput.value = price;
+        }
+        if (stock !== "" && stock !== null) {
+            qtyInput.setAttribute("max", stock);
+        } else {
+            qtyInput.removeAttribute("max");
+            if (stockHint) stockHint.textContent = "";
         }
         updatePreview();
     });
