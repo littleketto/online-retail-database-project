@@ -9,7 +9,7 @@ import random
 from openpyxl import load_workbook
 
 from config import BASE_DIR
-from db import transaction
+from db import fetch_all, transaction
 
 DATASET_PATH = os.path.join(BASE_DIR, "online_retail_II.xlsx")
 
@@ -329,6 +329,99 @@ def generate_customer_seed(rows: list, limit: int = 150, seed: int = RANDOM_SEED
     return statements
 
 
+# ---------------------------------------------------------------------------
+# Products seed generator
+# ---------------------------------------------------------------------------
+
+CATEGORY_KEYWORDS = (
+    ("Christmas Decorations", ("CHRISTMAS", "XMAS", "BAUBLE", "SANTA", "REINDEER", "SNOWMAN", "GARLAND", "WREATH")),
+    ("Candles & Lighting", ("CANDLE", "T-LIGHT", "TEALIGHT", "LANTERN", "LAMP", "LIGHT")),
+    ("Kitchen & Dining", ("MUG", "CUP", "PLATE", "CAKE", "BAKING", "TEA", "COFFEE", "BOWL", "SPOON", "FORK", "KITCHEN")),
+    ("Bags & Storage", ("BAG", "TIN", "BOX", "BASKET", "STORAGE", "POUCH", "TOTE")),
+    ("Stationery & Cards", ("CARD", "WRAP", "PAPER", "NOTEBOOK", "PEN", "PENCIL", "STICKER", "RIBBON", "TAPE")),
+    ("Toys & Games", ("TOY", "GAME", "DOLL", "PUZZLE", "PARTY", "BALLOON", "CRAFT")),
+    ("Garden & Outdoor", ("GARDEN", "PLANTER", "POT", "BIRD", "OUTDOOR", "FLOWER")),
+    ("Jewellery & Accessories", ("NECKLACE", "BRACELET", "RING", "EARRING", "PURSE", "HAIR", "MIRROR", "SCARF")),
+    ("Home Decor", ("SIGN", "FRAME", "CLOCK", "HEART", "CUSHION", "DOORMAT", "WALL", "VASE", "HOLDER")),
+)
+
+
+def _infer_category_name(product_name: str) -> str:
+    """Match a product description to one of the predefined category names."""
+    upper_name = product_name.upper()
+    for category_name, keywords in CATEGORY_KEYWORDS:
+        if any(keyword in upper_name for keyword in keywords):
+            return category_name
+    return "Miscellaneous"
+
+
+def generate_product_seed(
+    rows: list,
+    category_ids: dict,
+    supplier_ids: list,
+    limit: int = 250,
+    seed: int = RANDOM_SEED,
+) -> list:
+    """
+    Extract unique products from cleaned dataset rows and return (query, params)
+    pairs linked to category_id and supplier_id foreign keys.
+    """
+    if not category_ids:
+        raise ValueError("category_ids mapping cannot be empty.")
+    if not supplier_ids:
+        raise ValueError("supplier_ids list cannot be empty.")
+
+    products_by_code = {}
+    for row in rows:
+        code = row["stock_code"][:30]
+        if code in products_by_code:
+            continue
+        name = (row["description"] or "").strip()
+        if not name:
+            continue
+        products_by_code[code] = {
+            "stock_code": code,
+            "product_name": name[:150],
+            "unit_price": round(float(row["unit_price"]), 2),
+        }
+        if len(products_by_code) >= limit:
+            break
+
+    rng = random.Random(seed)
+    fallback_category_id = category_ids.get("Miscellaneous", next(iter(category_ids.values())))
+    query = (
+        "INSERT INTO products "
+        "(category_id, supplier_id, stock_code, product_name, description, unit_price, stock_quantity, image_filename) "
+        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s) "
+        "ON CONFLICT (stock_code) DO NOTHING"
+    )
+
+    statements = []
+    for item in products_by_code.values():
+        category_name = _infer_category_name(item["product_name"])
+        category_id = category_ids.get(category_name, fallback_category_id)
+        supplier_id = rng.choice(supplier_ids)
+        stock_quantity = rng.randint(5, 250)
+        description = f"{item['product_name'].title()} - Verified Online Retail II catalog item."
+
+        statements.append(
+            (
+                query,
+                (
+                    category_id,
+                    supplier_id,
+                    item["stock_code"],
+                    item["product_name"],
+                    description,
+                    item["unit_price"],
+                    stock_quantity,
+                    None,
+                ),
+            )
+        )
+    return statements
+
+
 def run_seed_statements(statements: list) -> int:
     """Execute (query, params) pairs inside a single transaction and return how many ran."""
     with transaction() as cur:
@@ -346,7 +439,15 @@ if __name__ == "__main__":
     supplier_count = run_seed_statements(generate_supplier_seed())
     customer_statements = generate_customer_seed(clean_rows)
     run_seed_statements(customer_statements)
+
+    category_rows = fetch_all("SELECT category_id, category_name FROM categories")
+    category_ids = {r["category_name"]: r["category_id"] for r in category_rows}
+    supplier_rows = fetch_all("SELECT supplier_id FROM suppliers ORDER BY supplier_id")
+    supplier_ids = [r["supplier_id"] for r in supplier_rows]
+
+    product_statements = generate_product_seed(clean_rows, category_ids, supplier_ids)
+    product_count = run_seed_statements(product_statements)
     print(
         f"Seeded {category_count} categories, {supplier_count} suppliers, "
-        f"and {max(len(customer_statements) - 1, 0)} customers."
+        f"{max(len(customer_statements) - 1, 0)} customers, and {product_count} products."
     )
