@@ -208,6 +208,127 @@ def generate_supplier_seed(count: int = len(SUPPLIER_NAME_PREFIXES), seed: int =
     return statements
 
 
+# ---------------------------------------------------------------------------
+# Customers seed generator
+# ---------------------------------------------------------------------------
+
+CUSTOMER_FIRST_NAMES = (
+    "Alice", "Benjamin", "Clara", "Daniel", "Eleanor", "Frederick",
+    "Grace", "Henry", "Isla", "Jack", "Katherine", "Liam",
+    "Maya", "Noah", "Olivia", "Patrick", "Quinn", "Rachel",
+    "Samuel", "Tessa", "Victor", "Wendy", "Xavier", "Zoe",
+)
+
+CUSTOMER_LAST_NAMES = (
+    "Anderson", "Bennett", "Carter", "Davies", "Edwards", "Foster",
+    "Green", "Harris", "Irwin", "Jenkins", "King", "Lewis",
+    "Martin", "Nelson", "O'Connor", "Parker", "Roberts", "Stewart",
+    "Thompson", "Turner", "Ward", "White", "Wright", "Young",
+)
+
+COUNTRY_CITIES = {
+    "United Kingdom": ("London", "Manchester", "Birmingham", "Bristol", "Leeds"),
+    "Germany": ("Berlin", "Munich", "Hamburg", "Frankfurt"),
+    "France": ("Paris", "Lyon", "Marseille", "Toulouse"),
+    "EIRE": ("Dublin", "Cork", "Galway"),
+    "Netherlands": ("Amsterdam", "Rotterdam", "Utrecht"),
+    "Spain": ("Madrid", "Barcelona", "Valencia"),
+    "Belgium": ("Brussels", "Antwerp", "Ghent"),
+    "Switzerland": ("Zurich", "Geneva", "Basel"),
+    "Portugal": ("Lisbon", "Porto"),
+    "Italy": ("Rome", "Milan", "Florence"),
+    "Norway": ("Oslo", "Bergen"),
+    "Sweden": ("Stockholm", "Gothenburg"),
+    "Denmark": ("Copenhagen", "Aarhus"),
+    "Finland": ("Helsinki", "Tampere"),
+    "Australia": ("Sydney", "Melbourne", "Brisbane"),
+    "Austria": ("Vienna", "Salzburg"),
+    "Poland": ("Warsaw", "Krakow"),
+    "Japan": ("Tokyo", "Osaka"),
+    "USA": ("New York", "Chicago", "Boston"),
+}
+
+COUNTRY_DIAL_CODES = {
+    **SUPPLIER_COUNTRIES,
+    "EIRE": "353",
+    "Switzerland": "41",
+    "Norway": "47",
+    "Sweden": "46",
+    "Finland": "358",
+    "Australia": "61",
+    "Austria": "43",
+    "Japan": "81",
+    "USA": "1",
+}
+
+
+def generate_customer_seed(rows: list, limit: int = 150, seed: int = RANDOM_SEED) -> list:
+    """
+    Extract unique customers from cleaned dataset rows and return (query, params)
+    pairs with deterministic, realistic contact details.
+    """
+    customers_by_id = {}
+    for row in rows:
+        cid = row["customer_id"]
+        if cid not in customers_by_id:
+            customers_by_id[cid] = {
+                "country": row["country"] or "United Kingdom",
+                "registration_date": row["invoice_date"],
+            }
+        elif row["invoice_date"] < customers_by_id[cid]["registration_date"]:
+            customers_by_id[cid]["registration_date"] = row["invoice_date"]
+
+    selected_ids = sorted(customers_by_id)[:limit]
+    rng = random.Random(seed)
+
+    query = (
+        "INSERT INTO customers "
+        "(customer_id, first_name, last_name, email, phone, city, country, registration_date) "
+        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s) "
+        "ON CONFLICT (customer_id) DO NOTHING"
+    )
+
+    statements = []
+    for cid in selected_ids:
+        info = customers_by_id[cid]
+        country = info["country"]
+        first_name = rng.choice(CUSTOMER_FIRST_NAMES)
+        last_name = rng.choice(CUSTOMER_LAST_NAMES)
+        clean_last = last_name.lower().replace("'", "").replace(" ", "")
+        email = f"{first_name.lower()}.{clean_last}.{cid}@retail-client.example.com"
+        dial_code = COUNTRY_DIAL_CODES.get(country, "44")
+        phone = f"+{dial_code} {rng.randint(100, 999)} {rng.randint(1000000, 9999999)}"
+        cities = COUNTRY_CITIES.get(country, ("Central City",))
+        city = rng.choice(cities)
+
+        statements.append(
+            (
+                query,
+                (
+                    cid,
+                    first_name,
+                    last_name,
+                    email,
+                    phone,
+                    city,
+                    country,
+                    info["registration_date"],
+                ),
+            )
+        )
+
+    if statements:
+        statements.append(
+            (
+                "SELECT setval(pg_get_serial_sequence('customers', 'customer_id'), "
+                "COALESCE((SELECT MAX(customer_id) FROM customers), 1))",
+                None,
+            )
+        )
+
+    return statements
+
+
 def run_seed_statements(statements: list) -> int:
     """Execute (query, params) pairs inside a single transaction and return how many ran."""
     with transaction() as cur:
@@ -223,4 +344,9 @@ if __name__ == "__main__":
 
     category_count = run_seed_statements(generate_category_seed())
     supplier_count = run_seed_statements(generate_supplier_seed())
-    print(f"Seeded {category_count} categories and {supplier_count} suppliers.")
+    customer_statements = generate_customer_seed(clean_rows)
+    run_seed_statements(customer_statements)
+    print(
+        f"Seeded {category_count} categories, {supplier_count} suppliers, "
+        f"and {max(len(customer_statements) - 1, 0)} customers."
+    )
