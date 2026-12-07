@@ -171,10 +171,13 @@ CREATE TABLE IF NOT EXISTS audit_logs (
     operation   VARCHAR(10) NOT NULL
                 CHECK (operation IN ('INSERT', 'UPDATE', 'DELETE')),
     record_id   INTEGER,
-    changed_by  VARCHAR(50) DEFAULT 'admin',
+    changed_by  VARCHAR(50) DEFAULT CURRENT_USER,
     changed_at  TIMESTAMP   NOT NULL DEFAULT CURRENT_TIMESTAMP,
     details     TEXT
 );
+
+-- Upgrade tables whose default still attributed unknown changes to 'admin'.
+ALTER TABLE audit_logs ALTER COLUMN changed_by SET DEFAULT CURRENT_USER;
 
 -- Extra Table: product_images (PostgreSQL BYTEA BLOB storage for product images)
 
@@ -393,6 +396,109 @@ CREATE TRIGGER trg_order_items_sync_total
 AFTER INSERT OR UPDATE OR DELETE ON order_items
 FOR EACH ROW
 EXECUTE FUNCTION fn_sync_order_total();
+
+-- =========================================================
+-- PL/pgSQL Trigger: Write one audit_logs entry per changed row,
+-- including rows changed by ON DELETE CASCADE or other triggers.
+--
+-- The trigger argument is the table's primary key column. The
+-- application passes its logged-in user in the app.user setting;
+-- without one, the database role is recorded.
+-- details is JSON: the row for INSERT and DELETE, and
+-- {column: {old, new}} of the changed columns for UPDATE.
+-- =========================================================
+
+CREATE OR REPLACE FUNCTION fn_audit_log()
+RETURNS TRIGGER AS $$
+DECLARE
+    -- Secrets and binary data: only the fact that they changed is logged
+    v_hidden  CONSTANT TEXT[] := ARRAY['password_hash', 'image_data'];
+    v_old     JSONB;
+    v_new     JSONB;
+    v_details JSONB;
+BEGIN
+    IF TG_OP <> 'INSERT' THEN
+        v_old := to_jsonb(OLD);
+    END IF;
+    IF TG_OP <> 'DELETE' THEN
+        v_new := to_jsonb(NEW);
+    END IF;
+
+    SELECT jsonb_object_agg(col.key, CASE
+        WHEN col.key = ANY (v_hidden) THEN to_jsonb('[hidden]'::TEXT)
+        WHEN TG_OP = 'UPDATE' THEN jsonb_build_object('old', v_old -> col.key, 'new', col.value)
+        ELSE col.value
+    END)
+    INTO v_details
+    FROM jsonb_each(COALESCE(v_new, v_old)) AS col
+    WHERE TG_OP <> 'UPDATE' OR (v_old -> col.key) IS DISTINCT FROM col.value;
+
+    INSERT INTO audit_logs (table_name, operation, record_id, changed_by, details)
+    VALUES (
+        TG_TABLE_NAME,
+        TG_OP,
+        (COALESCE(v_new, v_old) ->> TG_ARGV[0])::INTEGER,
+        LEFT(COALESCE(NULLIF(current_setting('app.user', true), ''), current_user), 50),
+        v_details::TEXT
+    );
+    RETURN NULL;  -- ignored for AFTER triggers
+END;
+$$ LANGUAGE plpgsql;
+
+DROP TRIGGER IF EXISTS trg_audit_customers ON customers;
+CREATE TRIGGER trg_audit_customers
+AFTER INSERT OR UPDATE OR DELETE ON customers
+FOR EACH ROW EXECUTE FUNCTION fn_audit_log('customer_id');
+
+DROP TRIGGER IF EXISTS trg_audit_orders ON orders;
+CREATE TRIGGER trg_audit_orders
+AFTER INSERT OR UPDATE OR DELETE ON orders
+FOR EACH ROW EXECUTE FUNCTION fn_audit_log('order_id');
+
+DROP TRIGGER IF EXISTS trg_audit_suppliers ON suppliers;
+CREATE TRIGGER trg_audit_suppliers
+AFTER INSERT OR UPDATE OR DELETE ON suppliers
+FOR EACH ROW EXECUTE FUNCTION fn_audit_log('supplier_id');
+
+DROP TRIGGER IF EXISTS trg_audit_categories ON categories;
+CREATE TRIGGER trg_audit_categories
+AFTER INSERT OR UPDATE OR DELETE ON categories
+FOR EACH ROW EXECUTE FUNCTION fn_audit_log('category_id');
+
+DROP TRIGGER IF EXISTS trg_audit_products ON products;
+CREATE TRIGGER trg_audit_products
+AFTER INSERT OR UPDATE OR DELETE ON products
+FOR EACH ROW EXECUTE FUNCTION fn_audit_log('product_id');
+
+DROP TRIGGER IF EXISTS trg_audit_order_items ON order_items;
+CREATE TRIGGER trg_audit_order_items
+AFTER INSERT OR UPDATE OR DELETE ON order_items
+FOR EACH ROW EXECUTE FUNCTION fn_audit_log('item_id');
+
+DROP TRIGGER IF EXISTS trg_audit_shipments ON shipments;
+CREATE TRIGGER trg_audit_shipments
+AFTER INSERT OR UPDATE OR DELETE ON shipments
+FOR EACH ROW EXECUTE FUNCTION fn_audit_log('shipment_id');
+
+DROP TRIGGER IF EXISTS trg_audit_reviews ON reviews;
+CREATE TRIGGER trg_audit_reviews
+AFTER INSERT OR UPDATE OR DELETE ON reviews
+FOR EACH ROW EXECUTE FUNCTION fn_audit_log('review_id');
+
+DROP TRIGGER IF EXISTS trg_audit_payments ON payments;
+CREATE TRIGGER trg_audit_payments
+AFTER INSERT OR UPDATE OR DELETE ON payments
+FOR EACH ROW EXECUTE FUNCTION fn_audit_log('payment_id');
+
+DROP TRIGGER IF EXISTS trg_audit_users ON users;
+CREATE TRIGGER trg_audit_users
+AFTER INSERT OR UPDATE OR DELETE ON users
+FOR EACH ROW EXECUTE FUNCTION fn_audit_log('user_id');
+
+DROP TRIGGER IF EXISTS trg_audit_product_images ON product_images;
+CREATE TRIGGER trg_audit_product_images
+AFTER INSERT OR UPDATE OR DELETE ON product_images
+FOR EACH ROW EXECUTE FUNCTION fn_audit_log('image_id');
 
 -- =========================================================
 -- PL/pgSQL Stored Function: Customer Loyalty Tier

@@ -6,6 +6,7 @@ Usage:
 """
 
 import ast
+import json
 import os
 import re
 import secrets
@@ -17,7 +18,7 @@ from contextlib import ExitStack, contextmanager
 from datetime import datetime
 from decimal import Decimal
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import MagicMock, Mock, patch
 
 import psycopg2
 import psycopg2.errors
@@ -53,6 +54,21 @@ MAIN_ENTITIES = (
     "reviews",
     "payments",
 )
+
+# Primary key of every table with an fn_audit_log() trigger in sql/schema.sql
+AUDITED_TABLES = {
+    "customers": "customer_id",
+    "orders": "order_id",
+    "suppliers": "supplier_id",
+    "categories": "category_id",
+    "products": "product_id",
+    "order_items": "item_id",
+    "shipments": "shipment_id",
+    "reviews": "review_id",
+    "payments": "payment_id",
+    "users": "user_id",
+    "product_images": "image_id",
+}
 
 EXTRA_BLUEPRINTS = ("auth", "audit", "export", "dashboard")
 
@@ -716,7 +732,6 @@ class FakeOrderDb:
         self.items = [(9, 1), (7, 2), (9, 3)]  # (product_id, quantity)
         self.stock = {7: 31, 9: 50}
         self.payments = {}  # payment_id -> payment_status
-        self.audit = []
         self.queries = []
         self.fail_on = None
         self.open = False
@@ -724,13 +739,13 @@ class FakeOrderDb:
 
     @contextmanager
     def transaction(self):
-        saved = (self.status, dict(self.stock), dict(self.payments), list(self.audit))
+        saved = (self.status, dict(self.stock), dict(self.payments))
         self.queries.clear()
         self.open = True
         try:
             yield self
         except Exception:
-            self.status, self.stock, self.payments, self.audit = saved
+            self.status, self.stock, self.payments = saved
             raise
         finally:
             self.open = False
@@ -773,8 +788,6 @@ class FakeOrderDb:
             if self.payments:  # ON DELETE RESTRICT
                 raise psycopg2.errors.ForeignKeyViolation("still referenced")
             self.status = None
-        elif "INSERT INTO audit_logs" in query:
-            self.audit.append(params[:3])
         else:
             raise AssertionError(f"Unexpected query: {query}")
 
@@ -838,15 +851,11 @@ def check_order_stock_restore(app) -> list:
             touched = [p[1] for q, p in db.queries if q == orders.INCREMENT_PRODUCT_STOCK_SQL]
             if touched != [7, 9]:
                 errors.append(f"{name}: products are not locked in product_id order: {touched}")
-            if db.audit != [("orders", "UPDATE", 1)]:
-                errors.append(f"{name}: wrong audit entries: {db.audit}")
             expect(db, action, "Cancelled", restored, f"Repeated {name}")
             expect(db, delete, None, restored, f"Delete after {name}")
 
         db = FakeOrderDb()
         expect(db, delete, None, restored, "Delete")
-        if db.audit != [("orders", "DELETE", 1)]:
-            errors.append(f"Delete: wrong audit entries: {db.audit}")
         expect(db, delete, None, restored, "Repeated delete")
         expect(db, cancel, None, restored, "Cancel after delete")
         expect(db, status_cancel, None, restored, "Status form after delete", 404)
@@ -868,8 +877,8 @@ def check_order_stock_restore(app) -> list:
                 db = FakeOrderDb("Cancelled")
                 reopen = ("/orders/1/status", {"order_status": target})
                 flashed = expect(db, reopen, "Cancelled", before, f"Cancelled to {target}", 200)
-                if [category for _, category in flashed] != ["danger"] or db.audit:
-                    errors.append(f"Cancelled to {target} is not refused: {flashed}, {db.audit}")
+                if [category for _, category in flashed] != ["danger"]:
+                    errors.append(f"Cancelled to {target} is not refused: {flashed}")
 
         # Both routes must apply the same cancellation rules in every situation.
         for status in orders.ORDER_STATUSES:
@@ -889,7 +898,7 @@ def check_order_stock_restore(app) -> list:
                     flashed = expect(db, action, after, stock, f"{case}, {action[0]}", code)
                     if [flashed_category for _, flashed_category in flashed] != [category]:
                         errors.append(f"{case}, {action[0]}: expected {category}, got {flashed}")
-                    results.append((flashed, db.queries, db.audit))
+                    results.append((flashed, db.queries))
                 if results[0] != results[1]:
                     errors.append(f"{case}: /cancel and /status behave differently: {results}")
 
@@ -915,7 +924,6 @@ class FakePaymentDb:
             2: {"customer_id": 20, "order_status": "Cancelled", "total_amount": Decimal("50.00")},
         }
         self.payments = {}
-        self.audit = []
         self.queries = []
         self.open = False
         self._row = None
@@ -972,8 +980,6 @@ class FakePaymentDb:
             }
             if is_insert:
                 self._row = {"payment_id": payment_id}
-        elif "INSERT INTO audit_logs" in query:
-            self.audit.append(params[:3])
         else:
             raise AssertionError(f"Unexpected query: {query}")
 
@@ -997,7 +1003,6 @@ def check_payment_consistency(app) -> list:
         }
         url = "/payments/new" if payment_id is None else f"/payments/{payment_id}/edit"
         before = {key: dict(row) for key, row in db.payments.items()}
-        audited = len(db.audit)
         with patch.multiple(
             payments,
             transaction=db.transaction,
@@ -1016,7 +1021,7 @@ def check_payment_consistency(app) -> list:
         if error is not None:
             if resp.status_code != 400 or error not in resp.get_data(as_text=True):
                 errors.append(f"{case}: not rejected with {error!r} ({resp.status_code}).")
-            if db.payments != before or len(db.audit) != audited:
+            if db.payments != before:
                 errors.append(f"{case}: the rejected payment was saved.")
             return
         saved_id = payment_id or len(before) + 1
@@ -1029,9 +1034,6 @@ def check_payment_consistency(app) -> list:
         }
         if resp.status_code != 302 or saved != expected:
             errors.append(f"{case}: expected {expected}, got {resp.status_code}/{saved}.")
-        operation = "INSERT" if payment_id is None else "UPDATE"
-        if db.audit[audited:] != [("payments", operation, saved_id)]:
-            errors.append(f"{case}: wrong audit entries: {db.audit[audited:]}")
 
     wrong_customer = "must be the customer of the selected order"
     too_much = "exceeds the remaining balance"
@@ -1104,9 +1106,6 @@ def check_payment_consistency(app) -> list:
                 client.post(url, data=form)
             if (db.status, db.payments) != ("Cancelled", closed):
                 errors.append(f"{url}: payments were not closed: {db.status}, {db.payments}")
-            audited = [entry for entry in db.audit if entry[0] == "payments"]
-            if audited != [("payments", "UPDATE", 1), ("payments", "UPDATE", 2)]:
-                errors.append(f"{url}: wrong payment audit entries: {audited}")
 
         db = FakeOrderDb("Shipped")
         db.payments = dict(recorded)
@@ -1123,7 +1122,7 @@ def check_payment_consistency(app) -> list:
                 code = client.post("/orders/1/delete").status_code
             if (code, db.status, db.payments) != (302, status, {1: "Refunded"}):
                 errors.append(f"Deleting a paid {status} order: got {code}, {db.status}.")
-            if db.stock != {7: 31, 9: 50} or db.audit:
+            if db.stock != {7: 31, 9: 50}:
                 errors.append(f"Deleting a paid {status} order was not rolled back.")
             flashed = [call.args for call in flash.call_args_list]
             if len(flashed) != 1 or flashed[0][1] != "danger" or "payment" not in flashed[0][0]:
@@ -1312,6 +1311,180 @@ def check_connection_pool() -> list:
     return errors
 
 
+def check_audit_log(app) -> list:
+    """Y10: verify only the triggers write audit entries and they learn the real user."""
+    errors = []
+    statement = ("UPDATE customers SET city = %s", ("Leeds",))
+
+    def run_execute_query():
+        db.execute_query(*statement)
+
+    def run_transaction():
+        with db.transaction() as cur:
+            cur.execute(*statement)
+
+    def executed(run):
+        """Return the (query, params) pairs that run() sends to a fake connection."""
+        cur = Mock(rowcount=1)
+        cursor = MagicMock()
+        cursor.__enter__.return_value = cur
+        cursor.__exit__.return_value = False
+        conn = Mock()
+        conn.cursor.return_value = cursor
+
+        @contextmanager
+        def get_connection():
+            yield conn
+
+        with patch.object(db, "get_connection", get_connection):
+            run()
+        if not conn.commit.called:
+            errors.append(f"{run.__name__} did not commit.")
+        return [call.args for call in cur.execute.call_args_list]
+
+    # is_local = true: the name must not stay on the pooled connection for the next request.
+    set_user = ("SELECT set_config('app.user', %s, true)", ("alice",))
+    for run in (run_execute_query, run_transaction):
+        with app.test_request_context():
+            session["admin_username"] = "alice"
+            got = executed(run)
+            if got != [set_user, statement]:
+                errors.append(f"{run.__name__} with a login executed {got}")
+        with app.test_request_context():
+            got = executed(run)
+            if got != [statement]:
+                errors.append(f"{run.__name__} without a login executed {got}")
+        got = executed(run)
+        if got != [statement]:
+            errors.append(f"{run.__name__} outside a request executed {got}")
+
+    # A second entry from Python would duplicate the one from the trigger.
+    for path in [*ROOT_DIR.glob("*.py"), *(ROOT_DIR / "routes").glob("*.py")]:
+        if re.search(r"INSERT\s+INTO\s+audit_logs", path.read_text(encoding="utf-8"), re.I):
+            errors.append(f"{path.name} writes audit_logs although the triggers do.")
+
+    schema = " ".join((ROOT_DIR / "sql" / "schema.sql").read_text(encoding="utf-8").split())
+    for table, key in AUDITED_TABLES.items():
+        trigger_sql = (
+            f"DROP TRIGGER IF EXISTS trg_audit_{table} ON {table}; "
+            f"CREATE TRIGGER trg_audit_{table} AFTER INSERT OR UPDATE OR DELETE ON {table} "
+            f"FOR EACH ROW EXECUTE FUNCTION fn_audit_log('{key}');"
+        )
+        if trigger_sql not in schema:
+            errors.append(f"sql/schema.sql has no audit trigger on {table}.")
+    if "COALESCE(NULLIF(current_setting('app.user', true), ''), current_user)" not in schema:
+        errors.append("fn_audit_log() does not fall back to the database role.")
+    if "changed_by VARCHAR(50) DEFAULT 'admin'" in schema:
+        errors.append("audit_logs.changed_by still defaults to 'admin'.")
+
+    return errors
+
+
+def check_live_audit_triggers(app) -> list:
+    """Y10: exercise the triggers on the live database in transactions that are rolled back."""
+    installed = {
+        row["table_name"]
+        for row in db.fetch_all(
+            "SELECT t.tgrelid::regclass::text AS table_name FROM pg_trigger t "
+            "JOIN pg_proc p ON p.oid = t.tgfoid WHERE p.proname = 'fn_audit_log'"
+        )
+    }
+    missing = sorted(set(AUDITED_TABLES) - installed)
+    if missing:
+        return [f"Live audit triggers are missing on {missing}, re-apply sql/schema.sql (Y10)."]
+
+    class Rollback(Exception):
+        """Ends the transaction without saving anything."""
+
+    errors = []
+    tag = secrets.token_hex(8)
+
+    def insert(cur, query, params):
+        """Run an INSERT ... RETURNING <key> AS id and return the new key."""
+        cur.execute(query, params)
+        return cur.fetchone()["id"]
+
+    def expect(cur, table, operation, record_id, actor, case):
+        """Check that this transaction logged the change exactly once; return its details."""
+        # changed_at is the start of the transaction, which excludes older entries.
+        cur.execute(
+            "SELECT changed_by, details FROM audit_logs "
+            "WHERE changed_at = CURRENT_TIMESTAMP::timestamp "
+            "AND table_name = %s AND operation = %s AND record_id = %s",
+            (table, operation, record_id),
+        )
+        found = [dict(row) for row in cur.fetchall()]
+        if [row["changed_by"] for row in found] != [actor]:
+            errors.append(f"{case}: expected one {operation} on {table} by {actor}, got {found}")
+            return None
+        return found[0]["details"]
+
+    actor = "audit_check"
+    try:
+        with app.test_request_context():
+            session["admin_username"] = actor
+            with db.transaction() as cur:
+                customer_id = insert(
+                    cur,
+                    "INSERT INTO customers (first_name, last_name, email, country) "
+                    "VALUES ('Audit', 'Check', %s, 'Nowhere') RETURNING customer_id AS id",
+                    (f"{tag}@example.com",),
+                )
+                order_id = insert(
+                    cur,
+                    "INSERT INTO orders (customer_id, invoice_no, payment_method, shipping_address) "
+                    "VALUES (%s, %s, 'PayPal', 'Nowhere') RETURNING order_id AS id",
+                    (customer_id, tag),
+                )
+                shipment_id = insert(
+                    cur,
+                    "INSERT INTO shipments (order_id, carrier_name, tracking_number, shipping_date) "
+                    "VALUES (%s, 'DHL', %s, CURRENT_DATE) RETURNING shipment_id AS id",
+                    (order_id, tag),
+                )
+                user_id = insert(
+                    cur,
+                    "INSERT INTO users (username, email, password_hash) "
+                    "VALUES (%s, %s, 'secret-hash') RETURNING user_id AS id",
+                    (tag, f"{tag}@example.com"),
+                )
+                cur.execute(
+                    "UPDATE customers SET city = 'Leeds' WHERE customer_id = %s", (customer_id,)
+                )
+                cur.execute("DELETE FROM orders WHERE order_id = %s", (order_id,))
+
+                expect(cur, "customers", "INSERT", customer_id, actor, "Insert")
+                details = expect(cur, "customers", "UPDATE", customer_id, actor, "Update")
+                if json.loads(details or "null") != {"city": {"old": None, "new": "Leeds"}}:
+                    errors.append(f"Update: wrong details: {details}")
+                expect(cur, "orders", "DELETE", order_id, actor, "Delete")
+                expect(cur, "shipments", "DELETE", shipment_id, actor, "ON DELETE CASCADE")
+                details = expect(cur, "users", "INSERT", user_id, actor, "New user")
+                if "secret-hash" in (details or ""):
+                    errors.append("The audit log contains password hashes.")
+                raise Rollback
+    except Rollback:
+        pass
+
+    # Without a login the database role is recorded, neither 'admin' nor the previous user.
+    try:
+        with db.transaction() as cur:
+            cur.execute("SELECT current_user::text AS role")
+            role = cur.fetchone()["role"]
+            category_id = insert(
+                cur,
+                "INSERT INTO categories (category_name, department) "
+                "VALUES (%s, 'Audit') RETURNING category_id AS id",
+                (tag,),
+            )
+            expect(cur, "categories", "INSERT", category_id, role, "Without a login")
+            raise Rollback
+    except Rollback:
+        pass
+
+    return errors
+
+
 def check_live_db_endpoints(app) -> tuple:
     """Optionally test live GET endpoints if PostgreSQL is reachable."""
     try:
@@ -1331,6 +1504,10 @@ def check_live_db_endpoints(app) -> tuple:
     )
     if payment_key is None or payment_key["confdeltype"] != "r":  # r = RESTRICT
         errors.append("Live payments table is outdated, re-apply sql/schema.sql (Y8).")
+    try:
+        errors.extend(check_live_audit_triggers(app))
+    except psycopg2.Error as exc:
+        errors.append(f"Live audit trigger check failed (Y10): {exc}")
 
     client = app.test_client()
     # Without a session every endpoint redirects to /login, which would pass as a 200.
@@ -1361,77 +1538,82 @@ def main() -> int:
 
     all_errors = []
 
-    print("[1/15]Checking blueprint and CRUD route registration...")
+    print("[1/16]Checking blueprint and CRUD route registration...")
     bp_errors = check_blueprints_and_routes(app)
     all_errors.extend(bp_errors)
     print("  PASS" if not bp_errors else f"  FAIL ({len(bp_errors)} issue(s))")
 
-    print("[2/15]Checking /health, /login, and /logout session flow...")
+    print("[2/16]Checking /health, /login, and /logout session flow...")
     auth_errors = check_auth_and_health(app)
     all_errors.extend(auth_errors)
     print("  PASS" if not auth_errors else f"  FAIL ({len(auth_errors)} issue(s))")
 
-    print("[3/15]Running static SQL injection safety checks...")
+    print("[3/16]Running static SQL injection safety checks...")
     sql_errors = check_sql_safety()
     all_errors.extend(sql_errors)
     print("  PASS" if not sql_errors else f"  FAIL ({len(sql_errors)} issue(s))")
 
-    print("[4/15]Checking that FLASK_SECRET_KEY is mandatory...")
+    print("[4/16]Checking that FLASK_SECRET_KEY is mandatory...")
     key_errors = check_secret_key_required()
     all_errors.extend(key_errors)
     print("  PASS" if not key_errors else f"  FAIL ({len(key_errors)} issue(s))")
 
-    print("[5/15]Checking first-admin bootstrap and absence of default credentials...")
+    print("[5/16]Checking first-admin bootstrap and absence of default credentials...")
     bootstrap_errors = check_admin_bootstrap(app)
     all_errors.extend(bootstrap_errors)
     print("  PASS" if not bootstrap_errors else f"  FAIL ({len(bootstrap_errors)} issue(s))")
 
-    print("[6/15] Checking login on read pages and role limits on exports...")
+    print("[6/16] Checking login on read pages and role limits on exports...")
     access_errors = check_read_access(app)
     all_errors.extend(access_errors)
     print("  PASS" if not access_errors else f"  FAIL ({len(access_errors)} issue(s))")
 
-    print("[7/15] Checking reserved and duplicate usernames on registration...")
+    print("[7/16] Checking reserved and duplicate usernames on registration...")
     register_errors = check_registration(app)
     all_errors.extend(register_errors)
     print("  PASS" if not register_errors else f"  FAIL ({len(register_errors)} issue(s))")
 
-    print("[8/15] Checking that open sessions follow role, deletion and password changes...")
+    print("[8/16] Checking that open sessions follow role, deletion and password changes...")
     session_errors = check_session_revocation(app)
     all_errors.extend(session_errors)
     print("  PASS" if not session_errors else f"  FAIL ({len(session_errors)} issue(s))")
 
-    print("[9/15] Checking that debug mode is off by default...")
+    print("[9/16] Checking that debug mode is off by default...")
     debug_errors = check_debug_default()
     all_errors.extend(debug_errors)
     print("  PASS" if not debug_errors else f"  FAIL ({len(debug_errors)} issue(s))")
 
-    print("[10/15] Checking the custom 404 and 500 pages...")
+    print("[10/16] Checking the custom 404 and 500 pages...")
     page_errors = check_error_pages()
     all_errors.extend(page_errors)
     print("  PASS" if not page_errors else f"  FAIL ({len(page_errors)} issue(s))")
 
-    print("[11/15] Checking that line item changes keep the stock consistent...")
+    print("[11/16] Checking that line item changes keep the stock consistent...")
     stock_errors = check_order_item_stock(app)
     all_errors.extend(stock_errors)
     print("  PASS" if not stock_errors else f"  FAIL ({len(stock_errors)} issue(s))")
 
-    print("[12/15] Checking that cancelled and deleted orders return their stock...")
+    print("[12/16] Checking that cancelled and deleted orders return their stock...")
     restore_errors = check_order_stock_restore(app)
     all_errors.extend(restore_errors)
     print("  PASS" if not restore_errors else f"  FAIL ({len(restore_errors)} issue(s))")
 
-    print("[13/15] Checking that payments stay consistent with their orders (Y8)...")
+    print("[13/16] Checking that payments stay consistent with their orders (Y8)...")
     payment_errors = check_payment_consistency(app)
     all_errors.extend(payment_errors)
     print("  PASS" if not payment_errors else f"  FAIL ({len(payment_errors)} issue(s))")
 
-    print("[14/15] Checking that requests wait for a free database connection (Y9)...")
+    print("[14/16] Checking that requests wait for a free database connection (Y9)...")
     pool_errors = check_connection_pool()
     all_errors.extend(pool_errors)
     print("  PASS" if not pool_errors else f"  FAIL ({len(pool_errors)} issue(s))")
 
-    print("[15/15] Checking live database endpoints (if PostgreSQL is running)...")
+    print("[15/16] Checking that database triggers write the audit log (Y10)...")
+    audit_errors = check_audit_log(app)
+    all_errors.extend(audit_errors)
+    print("  PASS" if not audit_errors else f"  FAIL ({len(audit_errors)} issue(s))")
+
+    print("[16/16] Checking live database endpoints (if PostgreSQL is running)...")
     live_errors, live_msg = check_live_db_endpoints(app)
     all_errors.extend(live_errors)
     print(f"  {live_msg}")

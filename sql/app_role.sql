@@ -40,7 +40,8 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON
     shipments, reviews, payments, product_images, users
 TO :"app_user";
 
--- The audit trail is append-only for the application
+-- The audit trail is append-only for the application. fn_audit_log() writes it with the
+-- rights of the role that changed the row, so INSERT is required.
 GRANT SELECT, INSERT ON audit_logs TO :"app_user";
 
 GRANT SELECT ON
@@ -52,7 +53,7 @@ GRANT USAGE ON ALL SEQUENCES IN SCHEMA public TO :"app_user";
 -- seed_data.py inserts explicit customer ids and then calls setval()
 GRANT UPDATE ON SEQUENCE customers_customer_id_seq TO :"app_user";
 
--- fn_sync_order_total() needs no grant: triggers fire without EXECUTE
+-- fn_sync_order_total() and fn_audit_log() need no grant: triggers fire without EXECUTE
 GRANT EXECUTE ON FUNCTION fn_customer_tier(INTEGER) TO :"app_user";
 
 COMMIT;

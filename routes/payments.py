@@ -7,7 +7,6 @@ from math import ceil
 from flask import Blueprint, abort, flash, redirect, render_template, request, url_for
 from psycopg2 import errors
 
-from audit import write_audit_log
 from db import execute_query, fetch_all, fetch_one, transaction
 from routes.auth import login_required
 
@@ -259,19 +258,10 @@ def save_payment(data: dict, payment_id: int = None) -> int:
 
         params = {**data, "customer_id": order["customer_id"], "payment_id": payment_id}
         if current is None:
-            operation = "INSERT"
             cur.execute(INSERT_PAYMENT_SQL, params)
             payment_id = cur.fetchone()["payment_id"]
         else:
-            operation = "UPDATE"
             cur.execute(UPDATE_PAYMENT_SQL, params)
-        write_audit_log(
-            cur,
-            "payments",
-            operation,
-            record_id=payment_id,
-            details=f"{operation} on payments (1 row(s))",
-        )
     return payment_id
 
 

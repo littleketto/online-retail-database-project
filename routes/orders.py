@@ -7,7 +7,6 @@ import re
 from flask import Blueprint, abort, flash, redirect, render_template, request, url_for
 from psycopg2 import errors
 
-from audit import write_audit_log
 from db import execute_query, fetch_all, fetch_one, transaction
 from routes.order_items import INCREMENT_PRODUCT_STOCK_SQL, LOCK_ORDER_SQL
 
@@ -196,24 +195,12 @@ def _restore_stock(cur, order_id: int) -> None:
 def _set_status(cur, order_id: int, new_status: str) -> None:
     """Write the locked order's new status. Cancelling must go through _cancel_order instead."""
     cur.execute(UPDATE_ORDER_STATUS_SQL, (new_status, order_id))
-    write_audit_log(
-        cur, "orders", "UPDATE", record_id=order_id, details="UPDATE on orders (1 row(s))"
-    )
 
 
 def _close_payments(cur, order_id: int) -> int:
     """Refund completed and fail pending payments of the locked order; return how many changed."""
     cur.execute(CLOSE_ORDER_PAYMENTS_SQL, (order_id,))
-    closed = cur.fetchall()
-    for payment in closed:
-        write_audit_log(
-            cur,
-            "payments",
-            "UPDATE",
-            record_id=payment["payment_id"],
-            details=f"Set to {payment['payment_status']} because order #{order_id} was cancelled",
-        )
-    return len(closed)
+    return len(cur.fetchall())
 
 
 def _cancel_order(cur, order: dict) -> tuple:
@@ -456,9 +443,6 @@ def delete_order(order_id: int):
                 _restore_stock(cur, order_id)
             # Related order_items and non-active shipments are removed via ON DELETE CASCADE
             cur.execute(DELETE_ORDER_SQL, (order_id,))
-            write_audit_log(
-                cur, "orders", "DELETE", record_id=order_id, details="DELETE on orders (1 row(s))"
-            )
     except errors.ForeignKeyViolation:
         # Only payments restrict the delete; the rollback also undoes the restored stock.
         flash(

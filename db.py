@@ -2,7 +2,7 @@ import threading
 from contextlib import contextmanager
 from psycopg2 import pool
 from psycopg2.extras import RealDictCursor
-from audit import extract_record_id, parse_mutation, write_audit_log
+from audit import set_audit_user
 from config import Config
 
 
@@ -84,20 +84,17 @@ def fetch_one(query: str, params=None):
 
 
 def execute_query(query: str, params=None, returning: bool = False):
-    """Execute an INSERT, UPDATE, or DELETE statement with auto-commit/rollback and audit logging."""
-    operation, table_name = parse_mutation(query)
+    """Execute an INSERT, UPDATE, or DELETE statement with auto-commit/rollback.
+
+    Database triggers write the audit log; see audit.py.
+    """
     with get_connection() as conn:
         try:
             with conn.cursor(cursor_factory=RealDictCursor) as cur:
+                set_audit_user(cur)
                 cur.execute(query, params)
                 result = cur.fetchone() if returning else cur.rowcount
                 result_dict = dict(result) if (returning and result is not None) else result
-                if operation and table_name and table_name != "audit_logs":
-                    affected = 1 if (returning and result_dict is not None) else (result_dict if isinstance(result_dict, int) else 0)
-                    if affected > 0:
-                        record_id = extract_record_id(result_dict)
-                        details = f"{operation} on {table_name} ({affected} row(s))"
-                        write_audit_log(cur, table_name, operation, record_id=record_id, details=details)
             conn.commit()
             return result_dict
         except Exception:
@@ -111,6 +108,7 @@ def transaction():
     with get_connection() as conn:
         try:
             with conn.cursor(cursor_factory=RealDictCursor) as cur:
+                set_audit_user(cur)
                 yield cur
             conn.commit()
         except Exception:
