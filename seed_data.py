@@ -9,7 +9,7 @@ import random
 from openpyxl import load_workbook
 
 from config import BASE_DIR
-from db import fetch_all, transaction
+from db import fetch_all, fetch_one, transaction
 
 DATASET_PATH = os.path.join(BASE_DIR, "online_retail_II.xlsx")
 
@@ -422,6 +422,121 @@ def generate_product_seed(
     return statements
 
 
+# ---------------------------------------------------------------------------
+# Orders & order_items seed generator
+# ---------------------------------------------------------------------------
+
+# Cancelled invoices are removed during cleaning, so seeded orders are mostly completed
+ORDER_STATUS_WEIGHTS = (
+    ("Delivered", 80),
+    ("Shipped", 10),
+    ("Processing", 5),
+    ("Pending", 5),
+)
+PAYMENT_METHOD_WEIGHTS = (
+    ("Credit Card", 60),
+    ("PayPal", 25),
+    ("Bank Transfer", 15),
+)
+STREET_NAMES = (
+    "High Street", "Station Road", "Church Lane", "Victoria Road", "Park Avenue",
+    "Mill Lane", "King Street", "Queen's Road", "Market Square", "Bridge Street",
+)
+
+
+def generate_order_seed(
+    rows: list,
+    customers: dict,
+    product_codes: set,
+    max_orders: int = 300,
+    seed: int = RANDOM_SEED,
+) -> list:
+    """
+    Group cleaned dataset rows by invoice and return (query, params) pairs that
+    insert orders and their order_items.
+
+    Args:
+        rows: Cleaned dataset rows.
+        customers: {customer_id: {"city": ..., "country": ...}} for seeded customers.
+        product_codes: Stock codes of seeded products.
+        max_orders: Maximum number of invoices to turn into orders.
+        seed: Random seed for status, payment method, address and discounts.
+    """
+    invoices = {}
+    for row in rows:
+        if row["customer_id"] not in customers or row["stock_code"] not in product_codes:
+            continue
+        invoice = invoices.setdefault(
+            row["invoice_no"],
+            {"customer_id": row["customer_id"], "order_date": row["invoice_date"], "items": {}},
+        )
+        item = invoice["items"].setdefault(
+            row["stock_code"], {"quantity": 0, "unit_price": round(row["unit_price"], 2)}
+        )
+        item["quantity"] += row["quantity"]
+
+    rng = random.Random(seed)
+    statuses, status_weights = zip(*ORDER_STATUS_WEIGHTS)
+    methods, method_weights = zip(*PAYMENT_METHOD_WEIGHTS)
+
+    order_query = (
+        "INSERT INTO orders "
+        "(customer_id, invoice_no, order_date, order_status, payment_method, shipping_address, total_amount) "
+        "VALUES (%s, %s, %s, %s, %s, %s, %s) "
+        "ON CONFLICT (invoice_no) DO NOTHING"
+    )
+    # order_id and product_id are looked up by their natural keys, so no ids are hard-coded
+    item_query = (
+        "INSERT INTO order_items "
+        "(order_id, product_id, quantity, unit_price, discount_rate, line_total, item_notes) "
+        "SELECT o.order_id, p.product_id, %s, %s, %s, %s, %s "
+        "FROM orders o JOIN products p ON p.stock_code = %s "
+        "WHERE o.invoice_no = %s "
+        "AND NOT EXISTS (SELECT 1 FROM order_items oi "
+        "WHERE oi.order_id = o.order_id AND oi.product_id = p.product_id)"
+    )
+
+    statements = []
+    selected = sorted(invoices.items(), key=lambda kv: (kv[1]["order_date"], kv[0]))[:max_orders]
+    for invoice_no, invoice in selected:
+        customer = customers[invoice["customer_id"]]
+        address = (
+            f"{rng.randint(1, 250)} {rng.choice(STREET_NAMES)}, "
+            f"{customer.get('city') or 'Central City'}, {customer.get('country') or 'United Kingdom'}"
+        )
+
+        item_statements = []
+        total_amount = 0.0
+        for stock_code, item in invoice["items"].items():
+            discount_rate = rng.choice((0.05, 0.10)) if rng.random() < 0.1 else 0.0
+            line_total = round(item["quantity"] * item["unit_price"] * (1 - discount_rate), 2)
+            total_amount += line_total
+            item_statements.append(
+                (
+                    item_query,
+                    (item["quantity"], item["unit_price"], discount_rate, line_total, None,
+                     stock_code, invoice_no),
+                )
+            )
+
+        statements.append(
+            (
+                order_query,
+                (
+                    invoice["customer_id"],
+                    invoice_no,
+                    invoice["order_date"],
+                    rng.choices(statuses, weights=status_weights)[0],
+                    rng.choices(methods, weights=method_weights)[0],
+                    address,
+                    round(total_amount, 2),
+                ),
+            )
+        )
+        statements.extend(item_statements)
+    return statements
+
+
 def run_seed_statements(statements: list) -> int:
     """Execute (query, params) pairs inside a single transaction and return how many ran."""
     with transaction() as cur:
@@ -451,3 +566,12 @@ if __name__ == "__main__":
         f"Seeded {category_count} categories, {supplier_count} suppliers, "
         f"{max(len(customer_statements) - 1, 0)} customers, and {product_count} products."
     )
+
+    customer_rows = fetch_all("SELECT customer_id, city, country FROM customers")
+    customers = {r["customer_id"]: r for r in customer_rows}
+    product_codes = {r["stock_code"] for r in fetch_all("SELECT stock_code FROM products")}
+
+    run_seed_statements(generate_order_seed(clean_rows, customers, product_codes))
+    order_count = fetch_one("SELECT COUNT(*) AS n FROM orders")["n"]
+    item_count = fetch_one("SELECT COUNT(*) AS n FROM order_items")["n"]
+    print(f"Seeded {order_count} orders and {item_count} order items.")
