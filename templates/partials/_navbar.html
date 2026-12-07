@@ -30,6 +30,12 @@
                     </a>
                 </li>
                 {% endfor %}
+                <li class="nav-item d-flex align-items-center ms-xl-2 mt-2 mt-xl-0">
+                    <button type="button" id="themeToggle" class="btn btn-outline-light btn-sm text-nowrap"
+                            title="Switch to dark mode" aria-label="Toggle dark or light theme" aria-pressed="false">
+                        <i class="bi bi-moon-stars-fill" data-theme-icon></i>
+                    </button>
+                </li>
                 {% if session.get("admin_logged_in") %}
                 <li class="nav-item d-flex align-items-center ms-xl-2">
                     <a href="{{ url_for('auth.profile') }}"

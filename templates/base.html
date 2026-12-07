@@ -1,11 +1,21 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-bs-theme="light">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="description" content="{% block meta_description %}Online Retail II database management system built with Flask and raw SQL on PostgreSQL.{% endblock %}">
     <meta name="theme-color" content="#212529">
     <title>{% block title %}Dashboard{% endblock %} | Online Retail II</title>
+    <script>
+        (function () {
+            try {
+                var saved = localStorage.getItem("retail_theme");
+                if (saved === "dark" || saved === "light") {
+                    document.documentElement.setAttribute("data-bs-theme", saved);
+                }
+            } catch (e) {}
+        })();
+    </script>
 
     <!-- Bootstrap 5 & Bootstrap Icons (CDN) -->
     <link rel="stylesheet"
@@ -19,7 +29,7 @@
     <link rel="stylesheet" href="{{ url_for('static', filename='css/custom.css') }}">
     {% block extra_head %}{% endblock %}
 </head>
-<body class="d-flex flex-column min-vh-100 bg-light">
+<body class="d-flex flex-column min-vh-100 bg-body-tertiary">
     {# Shared partials; "ignore missing" keeps the layout working before a partial exists #}
     {% include "partials/_navbar.html" ignore missing %}
     {% include "partials/_flash_messages.html" ignore missing %}
@@ -28,7 +38,7 @@
         {% block content %}{% endblock %}
     </main>
 
-    <footer class="border-top bg-white py-3 mt-auto">
+    <footer class="border-top bg-body py-3 mt-auto">
         <div class="container text-center text-muted small">
             Online Retail II &middot; CEN 317E Database Systems Project
         </div>

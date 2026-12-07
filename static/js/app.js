@@ -99,7 +99,37 @@
         });
     }
 
+    function initThemeToggle() {
+        var toggleBtn = document.getElementById("themeToggle");
+        if (!toggleBtn) {
+            return;
+        }
+        var icon = toggleBtn.querySelector("[data-theme-icon]");
+
+        function applyTheme(theme) {
+            var isDark = theme === "dark";
+            document.documentElement.setAttribute("data-bs-theme", isDark ? "dark" : "light");
+            toggleBtn.setAttribute("aria-pressed", isDark ? "true" : "false");
+            toggleBtn.setAttribute("title", isDark ? "Switch to light mode" : "Switch to dark mode");
+            if (icon) {
+                icon.className = isDark ? "bi bi-sun-fill" : "bi bi-moon-stars-fill";
+            }
+        }
+
+        var current = document.documentElement.getAttribute("data-bs-theme") || "light";
+        applyTheme(current);
+
+        toggleBtn.addEventListener("click", function () {
+            var next = document.documentElement.getAttribute("data-bs-theme") === "dark" ? "light" : "dark";
+            applyTheme(next);
+            try {
+                localStorage.setItem("retail_theme", next);
+            } catch (e) {}
+        });
+    }
+
     document.addEventListener("DOMContentLoaded", function () {
         document.querySelectorAll("form.needs-validation").forEach(initForm);
+        initThemeToggle();
     });
 })();
