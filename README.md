@@ -68,40 +68,81 @@ Paste the generated value into `.env` as `FLASK_SECRET_KEY`. Then generate a sep
 
 There are no default passwords: `docker compose` refuses to start while any of these is empty, and the application requires `FLASK_SECRET_KEY` and `APP_DB_PASSWORD`.
 
-### 3. Start PostgreSQL Container
+### 3. Start PostgreSQL and Load the Schema
 ```bash
-docker compose up -d postgres pgadmin
+docker compose up -d --wait postgres pgadmin
 ```
-On the first start with an empty data volume, this also creates the tables (`sql/schema.sql`) and the application role (`sql/app_role.sql`). PostgreSQL (`5432`) and pgAdmin (`http://localhost:5050`) are reachable only from this machine.
+PostgreSQL (`5432`) and pgAdmin (`http://localhost:5050`) are reachable only from this machine.
 
-**Upgrading an existing data volume:** the init scripts and `POSTGRES_PASSWORD` only apply to an empty volume, so the old superuser password stays valid until you change it. After filling in `.env`, run the following and enter the new `POSTGRES_PASSWORD` when prompted (`-V` also resets pgAdmin, including its old login and saved servers):
+What happens to the schema depends on the `postgres_data` volume:
+
+| Volume | Schema and application role |
+| :--- | :--- |
+| **Empty** (first start) | Created automatically: `sql/schema.sql` runs first, then `sql/app_role.sql` |
+| **Already contains a database** | **Nothing is applied.** PostgreSQL skips both files on every start; follow the steps below |
+
+#### Applying schema updates to an existing volume
+Do this whenever `sql/schema.sql` or `sql/app_role.sql` changes (for example after `git pull`), or when tables, views, functions or triggers are missing. Run the commands in this order:
 ```bash
-docker compose up -d -V postgres pgadmin
-docker compose exec postgres psql -U postgres -d retail_db -c "\password postgres"
-docker compose exec postgres psql -U postgres -d retail_db -f /docker-entrypoint-initdb.d/10-schema.sql
+docker compose up -d --wait --force-recreate postgres
+docker compose exec postgres psql -U postgres -d retail_db -v ON_ERROR_STOP=1 --single-transaction -f /docker-entrypoint-initdb.d/10-schema.sql
 docker compose exec postgres psql -U postgres -d retail_db -f /docker-entrypoint-initdb.d/20-app_role.sql
 ```
-Run the last two commands again whenever `sql/schema.sql` or `sql/app_role.sql` changes. New tables must be added to the grants in `sql/app_role.sql`.
+- The first command makes the container see the current files and `.env` values. The data stays in the volume.
+- Both files are safe to re-run and keep existing rows. If one fails, none of its changes are saved: fix the reported error and run it again.
+- `app_role.sql` must follow `schema.sql`, because it grants the application access to the tables and views. It also sets the role's password to the current `APP_DB_PASSWORD`.
+- If you changed `POSTGRES_USER` or `POSTGRES_DB` in `.env`, use those values instead of `postgres` and `retail_db`.
+- When editing `schema.sql`: `CREATE TABLE IF NOT EXISTS` does not alter an existing table, so a new column or constraint also needs an `ALTER TABLE` there. New tables must be added to the grants in `app_role.sql`.
+
+**Volumes created before the passwords became mandatory:** `POSTGRES_PASSWORD` is also ignored on an existing volume, so the old superuser password stays valid until you change it. After filling in `.env`, run the following once and enter the new `POSTGRES_PASSWORD` when prompted, then apply the schema as above (`-V` also resets pgAdmin, including its old login and saved servers):
+```bash
+docker compose up -d --wait -V postgres pgadmin
+docker compose exec postgres psql -U postgres -d retail_db -c "\password postgres"
+```
 
 ### 4. Install Python Dependencies
 ```bash
 python -m pip install -r requirements.txt
 ```
 
-### 5. Create the First Admin
+### 5. Load the Seed Data
+The dataset is not part of the repository. Download [Online Retail II](https://archive.ics.uci.edu/dataset/502/online+retail+ii) from the UCI repository, place `online_retail_II.xlsx` in the project root, then run:
+```bash
+python seed_data.py
+```
+This fills the categories, suppliers, customers, products, orders, order items, shipments, payments and reviews, and prints the row counts. Reading the workbook takes a while. Running it again does not duplicate or overwrite existing rows, but seeded rows you have deleted may come back.
+
+### 6. Create the First Admin
 There is no default account. Set `ADMIN_USERNAME` and `ADMIN_PASSWORD` (at least 12 characters) in `.env`, then run:
 ```bash
 python -m flask --app app create-admin
 ```
 The command refuses to run once any admin exists. Clear `ADMIN_PASSWORD` from `.env` afterwards; logins only check the `users` table. Further accounts register as `viewer` and can be promoted by an admin on the user management page.
 
-### 6. Run the Application
+### 7. Verify the Installation
+```bash
+python tests/verify_app.py --live-db
+```
+Besides the offline checks, this tests the running database: the `users` and `payments` tables, the audit triggers and the main pages. Its test rows are rolled back. The installation is correct when the output contains both of these lines:
+```text
+Verified 14 live endpoints against PostgreSQL.
+All verification checks PASSED.
+```
+`Skipped live DB checks` means that the database was **not** tested, even if the script reports `PASSED`: check that the container is running and that `APP_DB_PASSWORD` is correct. If a table or trigger is reported as missing or outdated, [apply the schema again](#applying-schema-updates-to-an-existing-volume).
+
+### 8. Run the Application
 ```bash
 python app.py
 ```
-Alternatively, skip step 4 and run the app in Docker with `docker compose up -d retail_web`; in that case, create the admin with `docker compose exec retail_web python -m flask --app app create-admin`.
-
 Open your browser and navigate to `http://localhost:5000`.
+
+**Running the app in Docker instead:** skip step 4. The container installs its dependencies on every start, so wait until `docker compose logs retail_web` shows that Flask is running, then run steps 5 to 7 inside it:
+```bash
+docker compose up -d retail_web
+docker compose exec retail_web python seed_data.py
+docker compose exec retail_web python -m flask --app app create-admin
+docker compose exec retail_web python tests/verify_app.py --live-db
+```
 
 ---
 

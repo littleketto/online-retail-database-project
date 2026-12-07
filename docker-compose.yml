@@ -14,7 +14,9 @@ services:
       - "127.0.0.1:5432:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
-      # Run in this order, only when postgres_data is first created
+      # Init scripts run in file name order: the tables (10) must exist before the grants (20).
+      # PostgreSQL runs them ONLY when postgres_data is empty. On an existing volume, schema
+      # changes must be applied by hand: see "Applying schema updates" in README.md.
       - ./sql/schema.sql:/docker-entrypoint-initdb.d/10-schema.sql:ro
       - ./sql/app_role.sql:/docker-entrypoint-initdb.d/20-app_role.sql:ro
     healthcheck:
