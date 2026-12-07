@@ -50,6 +50,9 @@ services:
       POSTGRES_DB: ${POSTGRES_DB:-retail_db}
       APP_DB_USER: ${APP_DB_USER:-retail_app}
       APP_DB_PASSWORD: ${APP_DB_PASSWORD:?APP_DB_PASSWORD must be set in .env}
+      DB_POOL_MIN: ${DB_POOL_MIN:-1}
+      DB_POOL_MAX: ${DB_POOL_MAX:-10}
+      DB_POOL_TIMEOUT: ${DB_POOL_TIMEOUT:-30}
     ports:
       - "5000:5000"
     volumes:

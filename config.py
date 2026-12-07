@@ -34,6 +34,20 @@ def _require_db_password() -> str:
     return password
 
 
+def _positive_int(name: str, default: int) -> int:
+    """Return the environment variable as an integer >= 1, or default if it is unset or blank."""
+    raw = os.getenv(name, "").strip()
+    if not raw:
+        return default
+    try:
+        value = int(raw)
+    except ValueError:
+        value = 0
+    if value < 1:
+        raise RuntimeError(f"{name} must be a positive integer, got {raw!r}.")
+    return value
+
+
 class Config:
     """Application and PostgreSQL database configuration."""
 
@@ -48,6 +62,13 @@ class Config:
     # The app's own non-superuser role; POSTGRES_USER is the superuser and is not used here
     DB_USER = os.getenv("APP_DB_USER", "retail_app")
     DB_PASSWORD = _require_db_password()
+
+    # Connection pool: requests beyond DB_POOL_MAX wait up to DB_POOL_TIMEOUT seconds
+    DB_POOL_MIN = _positive_int("DB_POOL_MIN", 1)
+    DB_POOL_MAX = _positive_int("DB_POOL_MAX", 10)
+    DB_POOL_TIMEOUT = _positive_int("DB_POOL_TIMEOUT", 30)
+    if DB_POOL_MIN > DB_POOL_MAX:
+        raise RuntimeError("DB_POOL_MIN must not be greater than DB_POOL_MAX.")
 
     # File Upload Settings (for product images)
     UPLOAD_FOLDER = os.path.join(BASE_DIR, "static", "uploads")

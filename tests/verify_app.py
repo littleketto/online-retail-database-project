@@ -11,7 +11,9 @@ import re
 import secrets
 import subprocess
 import sys
-from contextlib import contextmanager
+import threading
+import time
+from contextlib import ExitStack, contextmanager
 from datetime import datetime
 from decimal import Decimal
 from pathlib import Path
@@ -21,6 +23,8 @@ import psycopg2
 import psycopg2.errors
 from dotenv import load_dotenv
 from flask import render_template, session
+from psycopg2.extensions import TRANSACTION_STATUS_IDLE
+from psycopg2.pool import PoolError
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 if str(ROOT_DIR) not in sys.path:
@@ -33,7 +37,9 @@ load_dotenv(ROOT_DIR / ".env")
 if not os.environ.get("APP_DB_PASSWORD", "").strip():
     os.environ["APP_DB_PASSWORD"] = secrets.token_hex(24)
 
+import db
 from app import create_app
+from config import Config
 from routes import auth, export, order_items, orders, payments
 
 MAIN_ENTITIES = (
@@ -1200,6 +1206,112 @@ def check_sql_safety() -> list:
     return errors
 
 
+def check_connection_pool() -> list:
+    """Verify borrowers wait for a free connection (Y9) and that failures leak no slot.
+
+    The real pool runs on fake connections, so PostgreSQL is not needed.
+    """
+    errors = []
+    pool_max, thread_count = 5, 20
+
+    def fake_connect(*args, **kwargs):
+        conn = Mock(closed=0)
+        conn.info.transaction_status = TRANSACTION_STATUS_IDLE
+        return conn
+
+    def borrow_all_slots(label):
+        """A leaked slot or connection makes the last of these nested borrows time out."""
+        try:
+            with ExitStack() as stack:
+                for _ in range(pool_max):
+                    stack.enter_context(db.get_connection())
+        except PoolError as exc:
+            errors.append(f"The pool lost capacity after {label}: {exc}")
+
+    with patch.multiple(
+        Config, DB_POOL_MIN=1, DB_POOL_MAX=pool_max, DB_POOL_TIMEOUT=10
+    ), patch.object(db, "_connection_pool", None), patch(
+        "psycopg2.connect", side_effect=fake_connect
+    ) as connect:
+        barrier = threading.Barrier(thread_count)
+        lock = threading.Lock()
+        in_use, peak, served, failures = set(), 0, 0, []
+
+        def borrow():
+            nonlocal peak, served
+            try:
+                barrier.wait(timeout=10)
+                with db.get_connection() as conn:
+                    with lock:
+                        if id(conn) in in_use:
+                            failures.append("a connection was shared by two threads")
+                        in_use.add(id(conn))
+                        peak = max(peak, len(in_use))
+                    time.sleep(0.05)
+                    with lock:
+                        in_use.discard(id(conn))
+                        served += 1
+            except Exception as exc:
+                failures.append(repr(exc))
+
+        threads = [threading.Thread(target=borrow, daemon=True) for _ in range(thread_count)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=20)
+
+        if failures or served != thread_count:
+            errors.append(
+                f"Only {served} of {thread_count} concurrent borrowers got a connection: {failures}"
+            )
+        if peak != pool_max:
+            errors.append(f"Expected {pool_max} connections in use at the peak, got {peak}.")
+
+        Config.DB_POOL_TIMEOUT = 0.05  # restored by patch.multiple
+        borrow_all_slots("concurrent use")
+
+        for _ in range(pool_max + 1):
+            try:
+                with db.get_connection():
+                    raise ValueError("query failed")
+            except ValueError:
+                pass
+        borrow_all_slots("failed queries")
+
+        # The first connection is idle in the pool; hold it so that getconn() must connect.
+        with db.get_connection():
+            connect.side_effect = psycopg2.OperationalError("connection refused")
+            for _ in range(pool_max + 1):
+                try:
+                    with db.get_connection():
+                        errors.append("A failed connection attempt was not reported.")
+                except psycopg2.OperationalError:
+                    pass
+                except PoolError as exc:
+                    errors.append(f"A failed getconn() leaked its slot: {exc}")
+                    break
+            connect.side_effect = fake_connect
+        borrow_all_slots("failed connection attempts")
+
+        with patch.object(db.get_pool(), "putconn", side_effect=PoolError("putconn failed")):
+            try:
+                with db.get_connection():
+                    pass
+            except PoolError:
+                pass
+        if not all(db.get_pool().slots.acquire(blocking=False) for _ in range(pool_max)):
+            errors.append("A failed putconn() leaked its slot.")
+
+        # Every slot is taken now, so the next borrower has to give up.
+        try:
+            with db.get_connection():
+                errors.append("An exhausted pool handed out another connection.")
+        except PoolError:
+            pass
+
+    return errors
+
+
 def check_live_db_endpoints(app) -> tuple:
     """Optionally test live GET endpoints if PostgreSQL is reachable."""
     try:
@@ -1249,72 +1361,77 @@ def main() -> int:
 
     all_errors = []
 
-    print("[1/14]Checking blueprint and CRUD route registration...")
+    print("[1/15]Checking blueprint and CRUD route registration...")
     bp_errors = check_blueprints_and_routes(app)
     all_errors.extend(bp_errors)
     print("  PASS" if not bp_errors else f"  FAIL ({len(bp_errors)} issue(s))")
 
-    print("[2/14]Checking /health, /login, and /logout session flow...")
+    print("[2/15]Checking /health, /login, and /logout session flow...")
     auth_errors = check_auth_and_health(app)
     all_errors.extend(auth_errors)
     print("  PASS" if not auth_errors else f"  FAIL ({len(auth_errors)} issue(s))")
 
-    print("[3/14]Running static SQL injection safety checks...")
+    print("[3/15]Running static SQL injection safety checks...")
     sql_errors = check_sql_safety()
     all_errors.extend(sql_errors)
     print("  PASS" if not sql_errors else f"  FAIL ({len(sql_errors)} issue(s))")
 
-    print("[4/14]Checking that FLASK_SECRET_KEY is mandatory...")
+    print("[4/15]Checking that FLASK_SECRET_KEY is mandatory...")
     key_errors = check_secret_key_required()
     all_errors.extend(key_errors)
     print("  PASS" if not key_errors else f"  FAIL ({len(key_errors)} issue(s))")
 
-    print("[5/14]Checking first-admin bootstrap and absence of default credentials...")
+    print("[5/15]Checking first-admin bootstrap and absence of default credentials...")
     bootstrap_errors = check_admin_bootstrap(app)
     all_errors.extend(bootstrap_errors)
     print("  PASS" if not bootstrap_errors else f"  FAIL ({len(bootstrap_errors)} issue(s))")
 
-    print("[6/14] Checking login on read pages and role limits on exports...")
+    print("[6/15] Checking login on read pages and role limits on exports...")
     access_errors = check_read_access(app)
     all_errors.extend(access_errors)
     print("  PASS" if not access_errors else f"  FAIL ({len(access_errors)} issue(s))")
 
-    print("[7/14] Checking reserved and duplicate usernames on registration...")
+    print("[7/15] Checking reserved and duplicate usernames on registration...")
     register_errors = check_registration(app)
     all_errors.extend(register_errors)
     print("  PASS" if not register_errors else f"  FAIL ({len(register_errors)} issue(s))")
 
-    print("[8/14] Checking that open sessions follow role, deletion and password changes...")
+    print("[8/15] Checking that open sessions follow role, deletion and password changes...")
     session_errors = check_session_revocation(app)
     all_errors.extend(session_errors)
     print("  PASS" if not session_errors else f"  FAIL ({len(session_errors)} issue(s))")
 
-    print("[9/14] Checking that debug mode is off by default...")
+    print("[9/15] Checking that debug mode is off by default...")
     debug_errors = check_debug_default()
     all_errors.extend(debug_errors)
     print("  PASS" if not debug_errors else f"  FAIL ({len(debug_errors)} issue(s))")
 
-    print("[10/14] Checking the custom 404 and 500 pages...")
+    print("[10/15] Checking the custom 404 and 500 pages...")
     page_errors = check_error_pages()
     all_errors.extend(page_errors)
     print("  PASS" if not page_errors else f"  FAIL ({len(page_errors)} issue(s))")
 
-    print("[11/14] Checking that line item changes keep the stock consistent...")
+    print("[11/15] Checking that line item changes keep the stock consistent...")
     stock_errors = check_order_item_stock(app)
     all_errors.extend(stock_errors)
     print("  PASS" if not stock_errors else f"  FAIL ({len(stock_errors)} issue(s))")
 
-    print("[12/14] Checking that cancelled and deleted orders return their stock...")
+    print("[12/15] Checking that cancelled and deleted orders return their stock...")
     restore_errors = check_order_stock_restore(app)
     all_errors.extend(restore_errors)
     print("  PASS" if not restore_errors else f"  FAIL ({len(restore_errors)} issue(s))")
 
-    print("[13/14] Checking that payments stay consistent with their orders (Y8)...")
+    print("[13/15] Checking that payments stay consistent with their orders (Y8)...")
     payment_errors = check_payment_consistency(app)
     all_errors.extend(payment_errors)
     print("  PASS" if not payment_errors else f"  FAIL ({len(payment_errors)} issue(s))")
 
-    print("[14/14] Checking live database endpoints (if PostgreSQL is running)...")
+    print("[14/15] Checking that requests wait for a free database connection (Y9)...")
+    pool_errors = check_connection_pool()
+    all_errors.extend(pool_errors)
+    print("  PASS" if not pool_errors else f"  FAIL ({len(pool_errors)} issue(s))")
+
+    print("[15/15] Checking live database endpoints (if PostgreSQL is running)...")
     live_errors, live_msg = check_live_db_endpoints(app)
     all_errors.extend(live_errors)
     print(f"  {live_msg}")
