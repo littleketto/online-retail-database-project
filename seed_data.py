@@ -5,6 +5,7 @@ Reads online_retail_II.xlsx and prepares its rows for seeding PostgreSQL with ra
 """
 import os
 import random
+from datetime import timedelta
 
 from openpyxl import load_workbook
 
@@ -537,6 +538,111 @@ def generate_order_seed(
     return statements
 
 
+# ---------------------------------------------------------------------------
+# Shipments & reviews seed generator
+# ---------------------------------------------------------------------------
+
+UK_CARRIERS = ("Royal Mail", "Royal Mail", "DHL", "UPS")
+INTERNATIONAL_CARRIERS = ("DHL", "FedEx", "UPS")
+TRACKING_PREFIXES = {"Royal Mail": "RM", "DHL": "DHL", "FedEx": "FDX", "UPS": "1Z"}
+
+REVIEW_RATING_WEIGHTS = ((5, 40), (4, 30), (3, 15), (2, 8), (1, 7))
+REVIEW_TEMPLATES = {
+    5: (("Absolutely love it", "Great quality and arrived quickly. Would buy again."),
+        ("Perfect gift", "Looks even better than in the pictures.")),
+    4: (("Very nice", "Good quality for the price, packaging could be better."),
+        ("Happy with it", "Does exactly what I expected.")),
+    3: (("It's okay", "Decent product but nothing special."),
+        ("Average", "Fine for the price, a bit smaller than expected.")),
+    2: (("Disappointed", "Quality is lower than I hoped."),
+        ("Not great", "Arrived late and one piece was slightly damaged.")),
+    1: (("Would not recommend", "Broke after a few days of use."),
+        ("Poor quality", "Not as described, I will return it.")),
+}
+
+
+def generate_shipment_seed(orders: list, seed: int = RANDOM_SEED) -> list:
+    """
+    Return (query, params) pairs that insert one shipment per shipped, delivered
+    or processing order.
+
+    Args:
+        orders: Rows with order_id, order_date, order_status and the customer's country.
+    """
+    rng = random.Random(seed)
+    query = (
+        "INSERT INTO shipments "
+        "(order_id, carrier_name, tracking_number, shipping_date, estimated_delivery, "
+        "shipping_cost, shipment_status) "
+        "VALUES (%s, %s, %s, %s, %s, %s, %s) "
+        "ON CONFLICT (tracking_number) DO NOTHING"
+    )
+
+    statements = []
+    for order in orders:
+        status = order["order_status"]
+        if status not in ("Processing", "Shipped", "Delivered"):
+            continue
+
+        domestic = order["country"] == "United Kingdom"
+        carrier = rng.choice(UK_CARRIERS if domestic else INTERNATIONAL_CARRIERS)
+        tracking_number = f"{TRACKING_PREFIXES[carrier]}{order['order_id']:010d}"
+        shipping_date = order["order_date"].date() + timedelta(days=rng.randint(0, 2))
+        transit_days = rng.randint(1, 4) if domestic else rng.randint(4, 12)
+        estimated_delivery = shipping_date + timedelta(days=transit_days)
+        shipping_cost = round(rng.uniform(3.99, 9.99) if domestic else rng.uniform(9.99, 39.99), 2)
+
+        if status == "Processing":
+            shipment_status = "Preparing"
+        elif status == "Shipped":
+            shipment_status = "In Transit"
+        else:
+            shipment_status = "Returned" if rng.random() < 0.03 else "Delivered"
+
+        statements.append(
+            (query, (order["order_id"], carrier, tracking_number, shipping_date,
+                     estimated_delivery, shipping_cost, shipment_status))
+        )
+    return statements
+
+
+def generate_review_seed(purchases: list, review_ratio: float = 0.3, seed: int = RANDOM_SEED) -> list:
+    """
+    Return (query, params) pairs that insert reviews for a share of delivered purchases.
+
+    Args:
+        purchases: Rows with customer_id, product_id and order_date from delivered orders.
+        review_ratio: Fraction of purchases that receive a review.
+    """
+    rng = random.Random(seed)
+    ratings, rating_weights = zip(*REVIEW_RATING_WEIGHTS)
+    # One review per customer and product, skipped if it already exists
+    query = (
+        "INSERT INTO reviews "
+        "(product_id, customer_id, rating, review_title, review_text, review_date, is_approved) "
+        "SELECT %s, %s, %s, %s, %s, %s, %s "
+        "WHERE NOT EXISTS (SELECT 1 FROM reviews WHERE product_id = %s AND customer_id = %s)"
+    )
+
+    statements = []
+    reviewed = set()
+    for purchase in purchases:
+        key = (purchase["product_id"], purchase["customer_id"])
+        if key in reviewed or rng.random() >= review_ratio:
+            continue
+        reviewed.add(key)
+
+        rating = rng.choices(ratings, weights=rating_weights)[0]
+        title, text = rng.choice(REVIEW_TEMPLATES[rating])
+        review_date = purchase["order_date"] + timedelta(days=rng.randint(5, 30))
+        is_approved = rng.random() < 0.9
+
+        statements.append(
+            (query, (key[0], key[1], rating, title, text, review_date, is_approved, key[0], key[1]))
+        )
+    return statements
+
+
 def run_seed_statements(statements: list) -> int:
     """Execute (query, params) pairs inside a single transaction and return how many ran."""
     with transaction() as cur:
@@ -575,3 +681,21 @@ if __name__ == "__main__":
     order_count = fetch_one("SELECT COUNT(*) AS n FROM orders")["n"]
     item_count = fetch_one("SELECT COUNT(*) AS n FROM order_items")["n"]
     print(f"Seeded {order_count} orders and {item_count} order items.")
+
+    order_rows = fetch_all(
+        "SELECT o.order_id, o.order_date, o.order_status, c.country "
+        "FROM orders o JOIN customers c ON c.customer_id = o.customer_id "
+        "ORDER BY o.order_id"
+    )
+    run_seed_statements(generate_shipment_seed(order_rows))
+
+    purchase_rows = fetch_all(
+        "SELECT o.customer_id, oi.product_id, o.order_date "
+        "FROM orders o JOIN order_items oi ON oi.order_id = o.order_id "
+        "WHERE o.order_status = 'Delivered' "
+        "ORDER BY oi.item_id"
+    )
+    run_seed_statements(generate_review_seed(purchase_rows))
+    shipment_count = fetch_one("SELECT COUNT(*) AS n FROM shipments")["n"]
+    review_count = fetch_one("SELECT COUNT(*) AS n FROM reviews")["n"]
+    print(f"Seeded {shipment_count} shipments and {review_count} reviews.")
