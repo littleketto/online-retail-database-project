@@ -27,8 +27,8 @@
 - [x] **13.** `feat(data): implement SQL seed generator for categories and suppliers`
 - [x] **14.** `feat(data): implement SQL seed generator for customers with realistic contact info`
 - [x] **15.** `feat(data): implement SQL seed generator for products linked to categories and suppliers`
-- [ ] **16.** `feat(data): implement SQL seed generator for orders and order_items`
-- [ ] **17.** `feat(data): implement SQL seed generator for shipments and reviews`
+- [x] **16.** `feat(data): implement SQL seed generator for orders and order_items`
+- [x] **17.** `feat(data): implement SQL seed generator for shipments and reviews`
 
 ---
 
