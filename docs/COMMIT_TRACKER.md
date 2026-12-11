@@ -33,7 +33,7 @@
 ---
 
 ## Phase 3: Web Framework & Shared UI Layout
-- [ ] **18.** `feat(web): initialize Flask application factory with blueprint registration`
+- [x] **18.** `feat(web): initialize Flask application factory with blueprint registration`
 - [ ] **19.** `feat(ui): setup base Jinja2 template with Bootstrap 5 CDN and meta tags`
 - [ ] **20.** `feat(ui): add responsive navigation bar with links to all 8 entities`
 - [ ] **21.** `feat(ui): create reusable toast and flash notification component`
