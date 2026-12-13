@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 
-{% block title %}New customer{% endblock %}
+{% block title %}{{ "Edit customer" if customer_id is defined else "New customer" }}{% endblock %}
 
 {% macro field(name, label, type="text", required=false, maxlength=none, placeholder="", autocomplete="") %}
 <div class="col-md-6">
@@ -18,13 +18,14 @@
 {% endmacro %}
 
 {% block content %}
+{% set is_edit = customer_id is defined %}
 <nav aria-label="breadcrumb">
     <ol class="breadcrumb small mb-2">
         <li class="breadcrumb-item"><a href="{{ url_for('customers.list_customers') }}">Customers</a></li>
-        <li class="breadcrumb-item active" aria-current="page">New</li>
+        <li class="breadcrumb-item active" aria-current="page">{{ "Edit #" ~ customer_id if is_edit else "New" }}</li>
     </ol>
 </nav>
-<h1 class="h3 mb-3">New customer</h1>
+<h1 class="h3 mb-3">{% if is_edit %}Edit customer #{{ customer_id }}{% else %}New customer{% endif %}</h1>
 
 <div class="card card-shadow">
     <div class="card-body p-4">
@@ -41,7 +42,7 @@
             <div class="d-flex justify-content-end gap-2 mt-4">
                 <a href="{{ url_for('customers.list_customers') }}" class="btn btn-outline-secondary">Cancel</a>
                 <button type="submit" class="btn btn-primary">
-                    <i class="bi bi-check-lg me-1"></i>Create customer
+                    <i class="bi bi-check-lg me-1"></i>{{ "Save changes" if is_edit else "Create customer" }}
                 </button>
             </div>
         </form>
