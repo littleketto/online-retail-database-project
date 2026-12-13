@@ -2,7 +2,7 @@
 import re
 from math import ceil
 
-from flask import Blueprint, flash, redirect, render_template, request, url_for
+from flask import Blueprint, abort, flash, redirect, render_template, request, url_for
 from psycopg2 import errors
 
 from db import execute_query, fetch_all, fetch_one
@@ -64,6 +64,13 @@ INSERT_CUSTOMER_SQL = (
     "INSERT INTO customers (first_name, last_name, email, phone, city, country) "
     "VALUES (%(first_name)s, %(last_name)s, %(email)s, %(phone)s, %(city)s, %(country)s) "
     "RETURNING customer_id"
+)
+
+UPDATE_CUSTOMER_SQL = (
+    "UPDATE customers SET "
+    "first_name = %(first_name)s, last_name = %(last_name)s, email = %(email)s, "
+    "phone = %(phone)s, city = %(city)s, country = %(country)s "
+    "WHERE customer_id = %(customer_id)s"
 )
 
 
@@ -181,3 +188,29 @@ def create_customer():
         flash("Please fix the highlighted fields.", "danger")
 
     return render_template("customers/form.html", customer=form_data, errors=form_errors)
+
+
+@customers_bp.route("/<int:customer_id>/edit", methods=["GET", "POST"])
+def edit_customer(customer_id: int):
+    """Show the edit form pre-filled with the customer's data and save changes."""
+    customer = get_customer(customer_id)
+    if customer is None:
+        abort(404)
+
+    form_data, form_errors = customer, {}
+    if request.method == "POST":
+        form_data, form_errors = validate_customer_form(request.form, exclude_id=customer_id)
+        if not form_errors:
+            form_data["customer_id"] = customer_id
+            try:
+                execute_query(UPDATE_CUSTOMER_SQL, form_data)
+            except errors.UniqueViolation:
+                form_errors["email"] = "Another customer already uses this email address."
+            else:
+                flash(f"Customer #{customer_id} was updated.", "success")
+                return redirect(url_for("customers.list_customers"))
+        flash("Please fix the highlighted fields.", "danger")
+
+    return render_template(
+        "customers/form.html", customer=form_data, errors=form_errors, customer_id=customer_id
+    )
