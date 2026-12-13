@@ -1,0 +1,35 @@
+{# (label, url, Bootstrap icon) for every main entity; urls match the blueprint names in app.py #}
+{% set nav_items = [
+    ("Customers", "/customers", "bi-people"),
+    ("Orders", "/orders", "bi-receipt"),
+    ("Order Items", "/order_items", "bi-list-check"),
+    ("Products", "/products", "bi-box-seam"),
+    ("Categories", "/categories", "bi-tags"),
+    ("Suppliers", "/suppliers", "bi-building"),
+    ("Shipments", "/shipments", "bi-truck"),
+    ("Reviews", "/reviews", "bi-star"),
+] %}
+<nav class="navbar navbar-expand-xl navbar-dark bg-dark sticky-top shadow-sm">
+    <div class="container">
+        <a class="navbar-brand fw-semibold" href="/">
+            <i class="bi bi-shop me-1"></i>Online Retail II
+        </a>
+        <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#mainNavbar"
+                aria-controls="mainNavbar" aria-expanded="false" aria-label="Toggle navigation">
+            <span class="navbar-toggler-icon"></span>
+        </button>
+        <div class="collapse navbar-collapse" id="mainNavbar">
+            <ul class="navbar-nav ms-auto mb-2 mb-xl-0">
+                {% for label, url, icon in nav_items %}
+                {% set is_active = request.path == url or request.path.startswith(url ~ "/") %}
+                <li class="nav-item">
+                    <a class="nav-link text-nowrap{% if is_active %} active{% endif %}" href="{{ url }}"
+                       {%- if is_active %} aria-current="page"{% endif %}>
+                        <i class="bi {{ icon }} me-1"></i>{{ label }}
+                    </a>
+                </li>
+                {% endfor %}
+            </ul>
+        </div>
+    </div>
+</nav>
