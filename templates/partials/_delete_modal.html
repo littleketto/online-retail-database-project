@@ -1,0 +1,55 @@
+{# Shared delete confirmation modal.
+   Include it once on a page:  {% include "partials/_delete_modal.html" %}
+   Open it from any button with the record's delete URL and a readable name:
+     <button type="button" class="btn btn-sm btn-outline-danger"
+             data-bs-toggle="modal" data-bs-target="#deleteConfirmModal"
+             data-delete-url="{{ url_for(...) }}" data-item-name="Customer #12346">Delete</button>
+   Confirming sends a POST request to data-delete-url. #}
+<div class="modal fade" id="deleteConfirmModal" tabindex="-1" aria-labelledby="deleteConfirmModalLabel" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-centered">
+        <div class="modal-content">
+            <div class="modal-header border-0 pb-0">
+                <h5 class="modal-title" id="deleteConfirmModalLabel">
+                    <i class="bi bi-exclamation-triangle-fill text-danger me-2"></i>Confirm deletion
+                </h5>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+            </div>
+            <div class="modal-body">
+                Are you sure you want to delete <strong data-delete-item-name>this record</strong>?
+                <div class="text-muted small mt-2">This action cannot be undone.</div>
+            </div>
+            <div class="modal-footer border-0 pt-0">
+                <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
+                <form method="post" action="" data-delete-form>
+                    <button type="submit" class="btn btn-danger">
+                        <i class="bi bi-trash me-1"></i>Delete
+                    </button>
+                </form>
+            </div>
+        </div>
+    </div>
+</div>
+<script>
+    document.addEventListener("DOMContentLoaded", function () {
+        var modal = document.getElementById("deleteConfirmModal");
+        if (!modal) {
+            return;
+        }
+        var form = modal.querySelector("[data-delete-form]");
+        var itemName = modal.querySelector("[data-delete-item-name]");
+
+        // Copy the target URL and name from the button that opened the modal
+        modal.addEventListener("show.bs.modal", function (event) {
+            var trigger = event.relatedTarget;
+            form.setAttribute("action", trigger ? trigger.getAttribute("data-delete-url") || "" : "");
+            itemName.textContent = (trigger && trigger.getAttribute("data-item-name")) || "this record";
+        });
+
+        // Never submit without a target URL
+        form.addEventListener("submit", function (event) {
+            if (!form.getAttribute("action")) {
+                event.preventDefault();
+            }
+        });
+    });
+</script>
