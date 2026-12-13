@@ -37,17 +37,17 @@
 - [x] **19.** `feat(ui): setup base Jinja2 template with Bootstrap 5 CDN and meta tags`
 - [x] **20.** `feat(ui): add responsive navigation bar with links to all 8 entities`
 - [x] **21.** `feat(ui): create reusable toast and flash notification component`
-- [ ] **22.** `feat(ui): add reusable modal dialog for delete confirmation`
-- [ ] **23.** `feat(ui): implement custom CSS styling and badge styles for statuses`
-- [ ] **24.** `feat(ui): implement generic client-side form validation script`
+- [x] **22.** `feat(ui): add reusable modal dialog for delete confirmation`
+- [x] **23.** `feat(ui): implement custom CSS styling and badge styles for statuses`
+- [x] **24.** `feat(ui): implement generic client-side form validation script`
 
 ---
 
 ## Phase 4: Customers Module (Owner: Member 1)
-- [ ] **25.** `feat(customers): write raw SQL queries for customer listing and search`
-- [ ] **26.** `feat(customers): implement customer list view with pagination and search bar`
-- [ ] **27.** `feat(customers): implement customer creation form with server-side validation`
-- [ ] **28.** `feat(customers): implement customer update route and pre-filled edit form`
+- [x] **25.** `feat(customers): write raw SQL queries for customer listing and search`
+- [x] **26.** `feat(customers): implement customer list view with pagination and search bar`
+- [x] **27.** `feat(customers): implement customer creation form with server-side validation`
+- [x] **28.** `feat(customers): implement customer update route and pre-filled edit form`
 - [ ] **29.** `feat(customers): implement customer delete endpoint with constraint safety`
 - [ ] **30.** `feat(customers): add customer detail view showing order history and total spent`
 
