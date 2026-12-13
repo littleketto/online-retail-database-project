@@ -1,0 +1,145 @@
+/* ==========================================================================
+   Online Retail II - custom styles on top of Bootstrap 5
+   ========================================================================== */
+
+:root {
+    --retail-border: #e3e6ea;
+    --retail-muted: #6c757d;
+    --retail-hover: rgba(13, 110, 253, 0.04);
+}
+
+body {
+    font-size: 0.95rem;
+}
+
+/* --- Layout ------------------------------------------------------------- */
+
+.navbar .nav-link.active {
+    font-weight: 600;
+}
+
+.card {
+    border-color: var(--retail-border);
+    border-radius: 0.75rem;
+}
+
+.card-shadow {
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.06);
+}
+
+.card-shadow > .table-responsive:first-child {
+    border-radius: 0.75rem;
+}
+
+/* --- Tables ------------------------------------------------------------- */
+
+.table-modern thead th {
+    font-size: 0.75rem;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--retail-muted);
+    background-color: #f8f9fa;
+    white-space: nowrap;
+}
+
+.table-modern td {
+    vertical-align: middle;
+}
+
+.table-modern tbody tr:hover > * {
+    background-color: var(--retail-hover);
+}
+
+/* --- Status badges -----------------------------------------------------
+   Usage: <span class="badge-status badge-status-{{ status|lower|replace(' ', '-') }}">{{ status }}</span>
+   ------------------------------------------------------------------------ */
+
+.badge-status {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4em;
+    padding: 0.35em 0.75em;
+    font-size: 0.75rem;
+    font-weight: 600;
+    line-height: 1.2;
+    white-space: nowrap;
+    border: 1px solid transparent;
+    border-radius: 999px;
+}
+
+.badge-status::before {
+    content: "";
+    width: 0.5em;
+    height: 0.5em;
+    border-radius: 50%;
+    background-color: currentColor;
+}
+
+/* Orders */
+.badge-status-pending {
+    color: #8a6100;
+    background-color: #fff8e1;
+    border-color: #ffe08a;
+}
+
+.badge-status-processing {
+    color: #0b5ed7;
+    background-color: #e7f1ff;
+    border-color: #b6d4fe;
+}
+
+.badge-status-shipped,
+.badge-status-in-transit {
+    color: #5a32a3;
+    background-color: #f1ebfd;
+    border-color: #d7c8f7;
+}
+
+.badge-status-delivered,
+.badge-status-active,
+.badge-status-approved {
+    color: #146c43;
+    background-color: #e8f5ee;
+    border-color: #a3cfbb;
+}
+
+.badge-status-cancelled,
+.badge-status-returned {
+    color: #b02a37;
+    background-color: #fdecee;
+    border-color: #f1aeb5;
+}
+
+/* Shipments, categories, reviews */
+.badge-status-preparing,
+.badge-status-inactive,
+.badge-status-hidden {
+    color: #495057;
+    background-color: #f1f3f5;
+    border-color: #dee2e6;
+}
+
+/* --- Misc helpers ------------------------------------------------------- */
+
+.rating-stars {
+    color: #f5a623;
+    letter-spacing: 0.05em;
+    white-space: nowrap;
+}
+
+.empty-state {
+    padding: 3rem 1rem;
+    text-align: center;
+    color: var(--retail-muted);
+}
+
+.empty-state .bi {
+    display: block;
+    margin-bottom: 0.5rem;
+    font-size: 2.5rem;
+}
+
+.form-label .text-danger {
+    font-weight: 600;
+}
