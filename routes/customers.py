@@ -1,9 +1,11 @@
 """Customers module: raw SQL queries and Flask routes for the customers table."""
+import re
 from math import ceil
 
-from flask import Blueprint, render_template, request
+from flask import Blueprint, flash, redirect, render_template, request, url_for
+from psycopg2 import errors
 
-from db import fetch_all, fetch_one
+from db import execute_query, fetch_all, fetch_one
 
 customers_bp = Blueprint("customers", __name__, url_prefix="/customers")
 
@@ -53,6 +55,17 @@ GET_CUSTOMER_SQL = (
     "FROM customers WHERE customer_id = %s"
 )
 
+EMAIL_TAKEN_SQL = (
+    "SELECT 1 AS taken FROM customers "
+    "WHERE LOWER(email) = LOWER(%(email)s) AND customer_id <> %(exclude_id)s"
+)
+
+INSERT_CUSTOMER_SQL = (
+    "INSERT INTO customers (first_name, last_name, email, phone, city, country) "
+    "VALUES (%(first_name)s, %(last_name)s, %(email)s, %(phone)s, %(city)s, %(country)s) "
+    "RETURNING customer_id"
+)
+
 
 def _search_params(search: str) -> dict:
     """Build parameters for SEARCH_CONDITION, escaping LIKE wildcards typed by the user."""
@@ -82,6 +95,48 @@ def get_customer(customer_id: int):
 
 
 # ---------------------------------------------------------------------------
+# Form validation
+# ---------------------------------------------------------------------------
+
+EMAIL_PATTERN = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+PHONE_PATTERN = re.compile(r"^\+?[0-9 ()\-]{6,30}$")
+
+# field name -> (label, max length, required); limits match sql/schema.sql
+CUSTOMER_FIELDS = {
+    "first_name": ("First name", 50, True),
+    "last_name": ("Last name", 50, True),
+    "email": ("Email", 120, True),
+    "phone": ("Phone", 30, False),
+    "city": ("City", 60, False),
+    "country": ("Country", 60, True),
+}
+
+
+def validate_customer_form(form, exclude_id=None):
+    """Clean and validate submitted customer fields. Returns (data, errors)."""
+    data, form_errors = {}, {}
+    for field, (label, max_length, required) in CUSTOMER_FIELDS.items():
+        value = (form.get(field) or "").strip()
+        if required and not value:
+            form_errors[field] = f"{label} is required."
+        elif len(value) > max_length:
+            form_errors[field] = f"{label} must be at most {max_length} characters."
+        data[field] = value or None
+
+    if data["email"] and "email" not in form_errors:
+        data["email"] = data["email"].lower()
+        if not EMAIL_PATTERN.match(data["email"]):
+            form_errors["email"] = "Enter a valid email address."
+        elif fetch_one(EMAIL_TAKEN_SQL, {"email": data["email"], "exclude_id": exclude_id or 0}):
+            form_errors["email"] = "Another customer already uses this email address."
+
+    if data["phone"] and "phone" not in form_errors and not PHONE_PATTERN.match(data["phone"]):
+        form_errors["phone"] = "Phone may only contain digits, spaces, +, - and parentheses."
+
+    return data, form_errors
+
+
+# ---------------------------------------------------------------------------
 # Routes
 # ---------------------------------------------------------------------------
 
@@ -107,3 +162,22 @@ def list_customers():
         total=total,
         total_pages=total_pages,
     )
+
+
+@customers_bp.route("/new", methods=["GET", "POST"])
+def create_customer():
+    """Show the new-customer form and insert the customer after validation."""
+    form_data, form_errors = {}, {}
+    if request.method == "POST":
+        form_data, form_errors = validate_customer_form(request.form)
+        if not form_errors:
+            try:
+                created = execute_query(INSERT_CUSTOMER_SQL, form_data, returning=True)
+            except errors.UniqueViolation:
+                form_errors["email"] = "Another customer already uses this email address."
+            else:
+                flash(f"Customer #{created['customer_id']} was created.", "success")
+                return redirect(url_for("customers.list_customers"))
+        flash("Please fix the highlighted fields.", "danger")
+
+    return render_template("customers/form.html", customer=form_data, errors=form_errors)
