@@ -52,6 +52,7 @@
                     <th>Location</th>
                     <th class="text-end">Orders</th>
                     <th>Registered</th>
+                    <th class="text-end">Actions</th>
                 </tr>
             </thead>
             <tbody>
@@ -64,6 +65,12 @@
                     <td>{% if customer.city %}{{ customer.city }}, {% endif %}{{ customer.country }}</td>
                     <td class="text-end">{{ customer.order_count }}</td>
                     <td class="text-nowrap">{{ customer.registration_date.strftime("%d %b %Y") if customer.registration_date }}</td>
+                    <td class="text-end text-nowrap">
+                        <a href="{{ url_for('customers.edit_customer', customer_id=customer.customer_id) }}"
+                           class="btn btn-sm btn-outline-secondary" title="Edit customer">
+                            <i class="bi bi-pencil"></i><span class="d-none d-lg-inline ms-1">Edit</span>
+                        </a>
+                    </td>
                 </tr>
                 {% endfor %}
             </tbody>
