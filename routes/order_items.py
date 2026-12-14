@@ -16,6 +16,7 @@ order_items_bp = Blueprint("order_items", __name__, url_prefix="/order_items")
 
 ORDER_ITEM_FILTER = (
     "(%(order_id)s IS NULL OR oi.order_id = %(order_id)s) "
+    "AND (NOT %(discounted_only)s OR oi.discount_rate > 0) "
     "AND (%(search)s = '' "
     "OR o.invoice_no ILIKE %(pattern)s "
     "OR p.stock_code ILIKE %(pattern)s "
@@ -125,7 +126,7 @@ def compute_line_total(quantity: int, unit_price: Decimal, discount_rate: Decima
     return subtotal.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 
 
-def _filter_params(search: str = "", order_id: int = None) -> dict:
+def _filter_params(search: str = "", order_id: int = None, discounted_only: bool = False) -> dict:
     """Build parameters for ORDER_ITEM_FILTER, escaping LIKE wildcards."""
     search = (search or "").strip()
     escaped = search.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
@@ -133,22 +134,26 @@ def _filter_params(search: str = "", order_id: int = None) -> dict:
         "search": search,
         "pattern": f"%{escaped}%",
         "order_id": order_id,
+        "discounted_only": bool(discounted_only),
     }
 
 
-def count_order_items(search: str = "", order_id: int = None) -> int:
+def count_order_items(search: str = "", order_id: int = None, discounted_only: bool = False) -> int:
     """Return how many order_items match the given filters."""
-    return fetch_one(COUNT_ORDER_ITEMS_SQL, _filter_params(search, order_id))["total"]
+    return fetch_one(
+        COUNT_ORDER_ITEMS_SQL, _filter_params(search, order_id, discounted_only)
+    )["total"]
 
 
 def list_order_items_page(
     search: str = "",
     order_id: int = None,
+    discounted_only: bool = False,
     limit: int = 20,
     offset: int = 0,
 ) -> list:
     """Return a page of order items joined with order, product, and customer info."""
-    params = _filter_params(search, order_id)
+    params = _filter_params(search, order_id, discounted_only)
     params.update({"limit": limit, "offset": offset})
     return fetch_all(LIST_ORDER_ITEMS_SQL, params)
 
@@ -263,9 +268,12 @@ def list_order_items():
     """Display paginated order items across all orders with search and order filter."""
     search = (request.args.get("q") or "").strip()
     order_id = _parse_optional_int(request.args.get("order_id"))
+    discounted_only = request.args.get("discounted_only") in ("1", "true", "on")
     page = _parse_optional_int(request.args.get("page")) or 1
 
-    total = count_order_items(search=search, order_id=order_id)
+    total = count_order_items(
+        search=search, order_id=order_id, discounted_only=discounted_only
+    )
     total_pages = max(ceil(total / PER_PAGE), 1)
     page = min(page, total_pages)
     offset = (page - 1) * PER_PAGE
@@ -273,6 +281,7 @@ def list_order_items():
     items = list_order_items_page(
         search=search,
         order_id=order_id,
+        discounted_only=discounted_only,
         limit=PER_PAGE,
         offset=offset,
     )
@@ -284,6 +293,7 @@ def list_order_items():
         orders=orders,
         search=search,
         order_id=order_id,
+        discounted_only=discounted_only,
         page=page,
         total=total,
         total_pages=total_pages,

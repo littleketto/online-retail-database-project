@@ -13,8 +13,8 @@
     </div>
 </div>
 
-<form method="get" action="{{ url_for('order_items.list_order_items') }}" class="row g-2 mb-3" role="search">
-    <div class="col-md-6">
+<form method="get" action="{{ url_for('order_items.list_order_items') }}" class="row g-2 align-items-center mb-3" role="search">
+    <div class="col-md-5">
         <div class="input-group">
             <span class="input-group-text bg-white"><i class="bi bi-search"></i></span>
             <input type="search" name="q" value="{{ search }}" class="form-control"
@@ -22,7 +22,7 @@
                    aria-label="Search order items">
         </div>
     </div>
-    <div class="col-md-4">
+    <div class="col-md-3">
         <select name="order_id" class="form-select" aria-label="Filter by order">
             <option value="">All orders</option>
             {% for o in orders %}
@@ -32,9 +32,16 @@
             {% endfor %}
         </select>
     </div>
+    <div class="col-md-2">
+        <div class="form-check">
+            <input class="form-check-input" type="checkbox" id="discounted_only" name="discounted_only" value="1"
+                   {% if discounted_only %}checked{% endif %}>
+            <label class="form-check-label small" for="discounted_only">Discounted only</label>
+        </div>
+    </div>
     <div class="col-md-2 d-flex gap-2">
         <button type="submit" class="btn btn-outline-primary flex-fill">Filter</button>
-        {% if search or order_id %}
+        {% if search or order_id or discounted_only %}
         <a href="{{ url_for('order_items.list_order_items') }}" class="btn btn-outline-secondary"
            title="Clear filters" aria-label="Clear filters"><i class="bi bi-x-lg"></i></a>
         {% endif %}
@@ -93,7 +100,7 @@
             <ul class="pagination pagination-sm mb-0">
                 <li class="page-item{% if page <= 1 %} disabled{% endif %}">
                     <a class="page-link"
-                       href="{{ url_for('order_items.list_order_items', page=page - 1, q=search, order_id=order_id or '') }}">
+                       href="{{ url_for('order_items.list_order_items', page=page - 1, q=search, order_id=order_id or '', discounted_only='1' if discounted_only else '') }}">
                         Previous
                     </a>
                 </li>
@@ -101,7 +108,7 @@
                 {% if p == 1 or p == total_pages or (p >= page - 2 and p <= page + 2) %}
                 <li class="page-item{% if p == page %} active{% endif %}">
                     <a class="page-link"
-                       href="{{ url_for('order_items.list_order_items', page=p, q=search, order_id=order_id or '') }}">
+                       href="{{ url_for('order_items.list_order_items', page=p, q=search, order_id=order_id or '', discounted_only='1' if discounted_only else '') }}">
                         {{ p }}
                     </a>
                 </li>
@@ -111,7 +118,7 @@
                 {% endfor %}
                 <li class="page-item{% if page >= total_pages %} disabled{% endif %}">
                     <a class="page-link"
-                       href="{{ url_for('order_items.list_order_items', page=page + 1, q=search, order_id=order_id or '') }}">
+                       href="{{ url_for('order_items.list_order_items', page=page + 1, q=search, order_id=order_id or '', discounted_only='1' if discounted_only else '') }}">
                         Next
                     </a>
                 </li>
@@ -122,7 +129,7 @@
     {% else %}
     <div class="empty-state">
         <i class="bi bi-list-check"></i>
-        {% if search or order_id %}No order items match the current filters.{% else %}No order items yet.{% endif %}
+        {% if search or order_id or discounted_only %}No order items match the current filters.{% else %}No order items yet.{% endif %}
     </div>
     {% endif %}
 </div>

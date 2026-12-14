@@ -66,9 +66,16 @@
                            value="{{ shipment.get('shipping_cost') if shipment.get('shipping_cost') is not none else '5.99' }}"
                            class="form-control{% if errors.get('shipping_cost') %} is-invalid{% endif %}">
                     <div class="invalid-feedback">{{ errors.get("shipping_cost") or "" }}</div>
+                    <div class="form-check mt-2">
+                        <input class="form-check-input" type="checkbox" id="free_shipping" name="free_shipping" value="1"
+                               {% if (shipment.get('shipping_cost')|string) in ('0', '0.0', '0.00') %}checked{% endif %}>
+                        <label class="form-check-label small text-muted" for="free_shipping">
+                            Apply free shipping (&pound;0.00)
+                        </label>
+                    </div>
                 </div>
 
-                <div class="col-md-4">
+                <div class="col-md-6">
                     <label for="shipping_date" class="form-label">
                         Shipping date <span class="text-danger">*</span>
                     </label>
@@ -78,7 +85,7 @@
                     <div class="invalid-feedback">{{ errors.get("shipping_date") or "" }}</div>
                 </div>
 
-                <div class="col-md-4">
+                <div class="col-md-6">
                     <label for="estimated_delivery" class="form-label">Estimated delivery</label>
                     <input type="date" id="estimated_delivery" name="estimated_delivery"
                            value="{{ shipment.get('estimated_delivery') or '' }}"
@@ -86,18 +93,29 @@
                     <div class="invalid-feedback">{{ errors.get("estimated_delivery") or "" }}</div>
                 </div>
 
-                <div class="col-md-4">
-                    <label for="shipment_status" class="form-label">
-                        Shipment status <span class="text-danger">*</span>
-                    </label>
-                    <select id="shipment_status" name="shipment_status" required
-                            class="form-select{% if errors.get('shipment_status') %} is-invalid{% endif %}">
+                <div class="col-12">
+                    <fieldset>
+                        <legend class="form-label fs-6 mb-2">
+                            Shipment status <span class="text-danger">*</span>
+                        </legend>
                         {% set current_status = shipment.get('shipment_status') or 'Preparing' %}
-                        {% for st in statuses %}
-                        <option value="{{ st }}"{% if current_status == st %} selected{% endif %}>{{ st }}</option>
-                        {% endfor %}
-                    </select>
-                    <div class="invalid-feedback">{{ errors.get("shipment_status") or "" }}</div>
+                        <div class="d-flex flex-wrap gap-3">
+                            {% for st in statuses %}
+                            {% set st_id = 'status_' ~ loop.index %}
+                            <div class="form-check border rounded px-3 py-2 bg-light">
+                                <input class="form-check-input ms-0 me-2" type="radio"
+                                       name="shipment_status" id="{{ st_id }}" value="{{ st }}"
+                                       {% if current_status == st %}checked{% endif %} required>
+                                <label class="form-check-label fw-semibold" for="{{ st_id }}">
+                                    <span class="badge-status badge-status-{{ st|lower|replace(' ', '-') }}">{{ st }}</span>
+                                </label>
+                            </div>
+                            {% endfor %}
+                        </div>
+                        {% if errors.get("shipment_status") %}
+                        <div class="text-danger small mt-1">{{ errors.get("shipment_status") }}</div>
+                        {% endif %}
+                    </fieldset>
                 </div>
             </div>
 
@@ -110,4 +128,32 @@
         </form>
     </div>
 </div>
+{% endblock %}
+
+{% block extra_scripts %}
+<script>
+(function () {
+    const costInput = document.getElementById("shipping_cost");
+    const freeCheckbox = document.getElementById("free_shipping");
+    if (!costInput || !freeCheckbox) return;
+
+    let previousCost = costInput.value && parseFloat(costInput.value) > 0 ? costInput.value : "5.99";
+
+    freeCheckbox.addEventListener("change", function () {
+        if (freeCheckbox.checked) {
+            if (parseFloat(costInput.value) > 0) {
+                previousCost = costInput.value;
+            }
+            costInput.value = "0.00";
+        } else if (parseFloat(costInput.value) === 0) {
+            costInput.value = previousCost;
+        }
+    });
+
+    costInput.addEventListener("input", function () {
+        const val = parseFloat(costInput.value);
+        freeCheckbox.checked = !Number.isNaN(val) && val === 0;
+    });
+})();
+</script>
 {% endblock %}
