@@ -288,3 +288,47 @@ LEFT JOIN (
     WHERE r.is_approved = TRUE
     GROUP BY p.supplier_id
 ) rev ON rev.supplier_id = s.supplier_id;
+
+-- =========================================================
+-- PL/pgSQL Trigger: Automatically keep orders.total_amount
+-- synchronized whenever order_items rows change
+-- =========================================================
+
+CREATE OR REPLACE FUNCTION fn_sync_order_total()
+RETURNS TRIGGER AS $$
+BEGIN
+    IF TG_OP = 'DELETE' THEN
+        UPDATE orders
+        SET total_amount = COALESCE(
+            (SELECT ROUND(SUM(line_total), 2) FROM order_items WHERE order_id = OLD.order_id),
+            0.00
+        )
+        WHERE order_id = OLD.order_id;
+        RETURN OLD;
+    END IF;
+
+    UPDATE orders
+    SET total_amount = COALESCE(
+        (SELECT ROUND(SUM(line_total), 2) FROM order_items WHERE order_id = NEW.order_id),
+        0.00
+    )
+    WHERE order_id = NEW.order_id;
+
+    IF TG_OP = 'UPDATE' AND OLD.order_id IS DISTINCT FROM NEW.order_id THEN
+        UPDATE orders
+        SET total_amount = COALESCE(
+            (SELECT ROUND(SUM(line_total), 2) FROM order_items WHERE order_id = OLD.order_id),
+            0.00
+        )
+        WHERE order_id = OLD.order_id;
+    END IF;
+
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+DROP TRIGGER IF EXISTS trg_order_items_sync_total ON order_items;
+CREATE TRIGGER trg_order_items_sync_total
+AFTER INSERT OR UPDATE OR DELETE ON order_items
+FOR EACH ROW
+EXECUTE FUNCTION fn_sync_order_total();
