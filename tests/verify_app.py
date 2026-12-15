@@ -1220,6 +1220,169 @@ def check_payment_consistency(app) -> list:
     return errors
 
 
+class FakeShipmentDb:
+    """Orders and shipments behind the cursor used by shipments."""
+
+    def __init__(self, status="Pending", shipment=None):
+        self.orders = {1: status, 2: "Pending", 3: "Cancelled"}
+        # shipment_id -> (order_id, shipment_status)
+        self.shipments = {} if shipment is None else {5: shipment}
+        self.queries = []
+        self.fail_on = None
+        self.on_order_lock = None  # called once, as if another request had committed first
+        self.open = False
+        self._row = None
+
+    @contextmanager
+    def transaction(self):
+        saved = (dict(self.orders), dict(self.shipments))
+        self.queries.clear()
+        self.open = True
+        try:
+            yield self
+        except Exception:
+            self.orders, self.shipments = saved
+            raise
+        finally:
+            self.open = False
+
+    def fetchone(self):
+        return self._row
+
+    def execute(self, query, params=None):
+        if not self.open:
+            raise AssertionError(f"Query outside the transaction: {query}")
+        self.queries.append((query, params))
+        self._row = None
+        if query == self.fail_on:
+            raise psycopg2.DataError("failed")
+        if query == shipments.LOCK_ORDER_SQL:
+            if self.on_order_lock:
+                action, self.on_order_lock = self.on_order_lock, None
+                action(self)
+            if params[0] in self.orders:
+                self._row = {
+                    "order_id": params[0],
+                    "invoice_no": f"INV-{params[0]}",
+                    "order_status": self.orders[params[0]],
+                }
+        elif query in (shipments.GET_SHIPMENT_ORDER_SQL, shipments.LOCK_SHIPMENT_SQL):
+            if params[0] in self.shipments:
+                self._row = {"order_id": self.shipments[params[0]][0]}
+        elif query == shipments.INSERT_SHIPMENT_SQL:
+            self.shipments[5] = (params["order_id"], params["shipment_status"])
+            self._row = {"shipment_id": 5}
+        elif query == shipments.UPDATE_SHIPMENT_SQL:
+            self.shipments[params["shipment_id"]] = (params["order_id"], params["shipment_status"])
+        elif query == shipments.UPDATE_ORDER_STATUS_SQL:
+            self.orders[params[1]] = params[0]
+        else:
+            raise AssertionError(f"Unexpected query: {query}")
+
+
+def check_shipment_order_status(app) -> list:
+    """O6: verify shipments move their order's status along and never touch a cancelled order."""
+    errors = []
+    users = FakeUsersTable()
+    client = app.test_client()
+    open_session(client, users.add("shipment_admin", "admin"))
+    new_url, edit_url = "/shipments/new", "/shipments/5/edit"
+
+    def submit(db, url, shipment_status, case, code, order_status=None, order_id=1, error=None):
+        """Post the form; anything but a 302 must leave orders and shipments unchanged."""
+        form = {
+            "order_id": str(order_id), "carrier_name": "DHL", "tracking_number": "T-O6",
+            "shipping_cost": "5.00", "shipping_date": "2026-01-10",
+            "shipment_status": shipment_status,
+        }
+        before = (dict(db.orders), dict(db.shipments))
+        with patch.multiple(
+            shipments,
+            transaction=db.transaction,
+            get_shipment=Mock(return_value={"shipment_id": 5}),
+            list_order_options=Mock(return_value=[]),
+            is_tracking_number_taken=Mock(return_value=False),
+            execute_query=Mock(side_effect=AssertionError("Write outside the transaction")),
+        ):
+            try:
+                resp = client.post(url, data=form)
+            except AssertionError as exc:
+                errors.append(f"{case}: {exc}")
+                return
+        if resp.status_code != code:
+            errors.append(f"{case}: expected {code}, got {resp.status_code}.")
+        if error is not None and error not in resp.get_data(as_text=True):
+            errors.append(f"{case}: the page does not say {error!r}.")
+        if code == 302:
+            expected = ({**before[0], order_id: order_status}, {5: (order_id, shipment_status)})
+        else:
+            expected = before
+        if (db.orders, db.shipments) != expected:
+            errors.append(f"{case}: expected {expected}, got {(db.orders, db.shipments)}.")
+
+    # Each case runs for a new shipment and for an edited one.
+    routes = ((new_url, None), (edit_url, (1, "Preparing")))
+
+    with users.patched():
+        for current in ("Pending", "Processing", "Shipped", "Delivered"):
+            for target in shipments.SHIPMENT_STATUSES:
+                after = current
+                if target == "Delivered":
+                    after = "Delivered"
+                elif target == "In Transit" and current != "Delivered":
+                    after = "Shipped"
+                for url, shipment in routes:
+                    db = FakeShipmentDb(current, shipment)
+                    submit(db, url, target, f"{url}: {target} on a {current} order", 302, after)
+
+        cancelled = "is cancelled"
+        for target in shipments.SHIPMENT_STATUSES:
+            for url, shipment in routes:
+                db = FakeShipmentDb("Cancelled", shipment)
+                case = f"{url}: {target} on a Cancelled order"
+                submit(db, url, target, case, 400, error=cancelled)
+
+        # Moving a shipment involves both orders, always locked in the same sequence.
+        for source, target in ((1, 2), (2, 1)):
+            db = FakeShipmentDb(shipment=(source, "Preparing"))
+            submit(db, edit_url, "In Transit", "Move", 302, "Shipped", order_id=target)
+            locks = [params[0] for query, params in db.queries if query == shipments.LOCK_ORDER_SQL]
+            if locks != [1, 2]:
+                errors.append(f"Moving from order {source} to {target} locks {locks}.")
+        for source, target in ((1, 3), (3, 1)):
+            db = FakeShipmentDb(shipment=(source, "Preparing"))
+            submit(
+                db, edit_url, "Delivered", f"Move from order {source} to {target}", 400,
+                order_id=target, error=cancelled,
+            )
+
+        submit(
+            FakeShipmentDb(), new_url, "Preparing", "Missing order", 400,
+            order_id=9, error="no longer exists",
+        )
+        submit(FakeShipmentDb(), edit_url, "Preparing", "Missing shipment", 404)
+
+        # Changes committed by other requests while this one waits for the order.
+        db = FakeShipmentDb(shipment=(1, "Preparing"))
+        db.on_order_lock = lambda fake: fake.shipments.clear()
+        submit(db, edit_url, "Delivered", "Concurrently deleted shipment", 404)
+        db = FakeShipmentDb(shipment=(1, "Preparing"))
+        db.on_order_lock = lambda fake: fake.shipments.update({5: (2, "Preparing")})
+        submit(db, edit_url, "Delivered", "Concurrently moved shipment", 400, error="try again")
+
+        # A failure in the last step must undo the shipment as well.
+        for url, shipment in routes:
+            db = FakeShipmentDb(shipment=shipment)
+            db.fail_on = shipments.UPDATE_ORDER_STATUS_SQL
+            submit(db, url, "Delivered", f"{url}: failed order update", 400)
+
+    for name in ("LOCK_ORDER_SQL", "LOCK_SHIPMENT_SQL"):
+        if not getattr(shipments, name).endswith("FOR UPDATE"):
+            errors.append(f"shipments.{name} does not lock the row.")
+
+    return errors
+
+
 def _node_mentions_request(node: ast.AST) -> bool:
     for child in ast.walk(node):
         if isinstance(child, ast.Name) and child.id == "request":
@@ -2194,13 +2357,16 @@ def check_invalid_input() -> list:
         """Every referenced record exists and every unique value is still free."""
         return None if query.startswith("SELECT 1 AS taken") else dict(row)
 
+    # Modules that write in a transaction are faked at their save function.
+    writers = {payments: "save_payment", shipments: "save_shipment"}
+
     def post(module, url, form, **patches):
         """Post the form; return the status and the mock that stands for the database write."""
         write = Mock(return_value=dict(row))
         fakes = {
             "fetch_one": fetch_one,
             "fetch_all": Mock(return_value=[]),
-            "save_payment" if module is payments else "execute_query": write,
+            writers.get(module, "execute_query"): write,
             **patches,
         }
         with patch.multiple(module, **fakes):
@@ -2273,7 +2439,7 @@ def check_invalid_input() -> list:
                         errors.append(f"POST {url}: {field}={value[:30]!r} gave {status}, not 400.")
 
             # Whatever the validation misses must not become a 500 either.
-            write = "save_payment" if module is payments else "execute_query"
+            write = writers.get(module, "execute_query")
             status, _ = post(module, url, form, **{write: Mock(side_effect=overflow)})
             if status != 400:
                 errors.append(f"POST {url}: a DataError gave {status}, not 400.")
@@ -2464,107 +2630,112 @@ def main() -> int:
 
     all_errors = []
 
-    print("[1/21]Checking blueprint and CRUD route registration...")
+    print("[1/22]Checking blueprint and CRUD route registration...")
     bp_errors = check_blueprints_and_routes(app)
     all_errors.extend(bp_errors)
     print("  PASS" if not bp_errors else f"  FAIL ({len(bp_errors)} issue(s))")
 
-    print("[2/21]Checking /health, /login, and /logout session flow...")
+    print("[2/22]Checking /health, /login, and /logout session flow...")
     auth_errors = check_auth_and_health(app)
     all_errors.extend(auth_errors)
     print("  PASS" if not auth_errors else f"  FAIL ({len(auth_errors)} issue(s))")
 
-    print("[3/21]Running static SQL injection safety checks...")
+    print("[3/22]Running static SQL injection safety checks...")
     sql_errors = check_sql_safety()
     all_errors.extend(sql_errors)
     print("  PASS" if not sql_errors else f"  FAIL ({len(sql_errors)} issue(s))")
 
-    print("[4/21]Checking that FLASK_SECRET_KEY is mandatory...")
+    print("[4/22]Checking that FLASK_SECRET_KEY is mandatory...")
     key_errors = check_secret_key_required()
     all_errors.extend(key_errors)
     print("  PASS" if not key_errors else f"  FAIL ({len(key_errors)} issue(s))")
 
-    print("[5/21]Checking first-admin bootstrap and absence of default credentials...")
+    print("[5/22]Checking first-admin bootstrap and absence of default credentials...")
     bootstrap_errors = check_admin_bootstrap(app)
     all_errors.extend(bootstrap_errors)
     print("  PASS" if not bootstrap_errors else f"  FAIL ({len(bootstrap_errors)} issue(s))")
 
-    print("[6/21] Checking login on read pages and role limits on exports...")
+    print("[6/22] Checking login on read pages and role limits on exports...")
     access_errors = check_read_access(app)
     all_errors.extend(access_errors)
     print("  PASS" if not access_errors else f"  FAIL ({len(access_errors)} issue(s))")
 
-    print("[7/21] Checking reserved and duplicate usernames on registration...")
+    print("[7/22] Checking reserved and duplicate usernames on registration...")
     register_errors = check_registration(app)
     all_errors.extend(register_errors)
     print("  PASS" if not register_errors else f"  FAIL ({len(register_errors)} issue(s))")
 
-    print("[8/21] Checking that open sessions follow role, deletion and password changes...")
+    print("[8/22] Checking that open sessions follow role, deletion and password changes...")
     session_errors = check_session_revocation(app)
     all_errors.extend(session_errors)
     print("  PASS" if not session_errors else f"  FAIL ({len(session_errors)} issue(s))")
 
-    print("[9/21] Checking that debug mode is off by default...")
+    print("[9/22] Checking that debug mode is off by default...")
     debug_errors = check_debug_default()
     all_errors.extend(debug_errors)
     print("  PASS" if not debug_errors else f"  FAIL ({len(debug_errors)} issue(s))")
 
-    print("[10/21] Checking the custom 404 and 500 pages...")
+    print("[10/22] Checking the custom 404 and 500 pages...")
     page_errors = check_error_pages()
     all_errors.extend(page_errors)
     print("  PASS" if not page_errors else f"  FAIL ({len(page_errors)} issue(s))")
 
-    print("[11/21] Checking that line item changes keep the stock consistent...")
+    print("[11/22] Checking that line item changes keep the stock consistent...")
     stock_errors = check_order_item_stock(app)
     all_errors.extend(stock_errors)
     print("  PASS" if not stock_errors else f"  FAIL ({len(stock_errors)} issue(s))")
 
-    print("[12/21] Checking that cancelled and deleted orders return their stock...")
+    print("[12/22] Checking that cancelled and deleted orders return their stock...")
     restore_errors = check_order_stock_restore(app)
     all_errors.extend(restore_errors)
     print("  PASS" if not restore_errors else f"  FAIL ({len(restore_errors)} issue(s))")
 
-    print("[13/21] Checking that payments stay consistent with their orders (Y8)...")
+    print("[13/22] Checking that payments stay consistent with their orders (Y8)...")
     payment_errors = check_payment_consistency(app)
     all_errors.extend(payment_errors)
     print("  PASS" if not payment_errors else f"  FAIL ({len(payment_errors)} issue(s))")
 
-    print("[14/21] Checking that requests wait for a free database connection (Y9)...")
+    print("[14/22] Checking that requests wait for a free database connection (Y9)...")
     pool_errors = check_connection_pool()
     all_errors.extend(pool_errors)
     print("  PASS" if not pool_errors else f"  FAIL ({len(pool_errors)} issue(s))")
 
-    print("[15/21] Checking that database triggers write the audit log (Y10)...")
+    print("[15/22] Checking that database triggers write the audit log (Y10)...")
     audit_errors = check_audit_log(app)
     all_errors.extend(audit_errors)
     print("  PASS" if not audit_errors else f"  FAIL ({len(audit_errors)} issue(s))")
 
-    print("[16/21] Checking that the schema rejects invalid data (O1)...")
+    print("[16/22] Checking that the schema rejects invalid data (O1)...")
     check_errors = check_schema_constraints()
     all_errors.extend(check_errors)
     print("  PASS" if not check_errors else f"  FAIL ({len(check_errors)} issue(s))")
 
-    print("[17/21] Checking that duplicate records are rejected with a message (O2)...")
+    print("[17/22] Checking that duplicate records are rejected with a message (O2)...")
     duplicate_errors = check_duplicate_records(app)
     all_errors.extend(duplicate_errors)
     print("  PASS" if not duplicate_errors else f"  FAIL ({len(duplicate_errors)} issue(s))")
 
-    print("[18/21] Checking that derived values and images are stored only once (O3)...")
+    print("[18/22] Checking that derived values and images are stored only once (O3)...")
     redundancy_errors = check_redundant_data(app)
     all_errors.extend(redundancy_errors)
     print("  PASS" if not redundancy_errors else f"  FAIL ({len(redundancy_errors)} issue(s))")
 
-    print("[19/21] Checking that payments use GBP as their only currency (O4)...")
+    print("[19/22] Checking that payments use GBP as their only currency (O4)...")
     currency_errors = check_single_currency(app)
     all_errors.extend(currency_errors)
     print("  PASS" if not currency_errors else f"  FAIL ({len(currency_errors)} issue(s))")
 
-    print("[20/21] Checking that invalid input is refused without a server error (O5)...")
+    print("[20/22] Checking that invalid input is refused without a server error (O5)...")
     input_errors = check_invalid_input()
     all_errors.extend(input_errors)
     print("  PASS" if not input_errors else f"  FAIL ({len(input_errors)} issue(s))")
 
-    print("[21/21] Checking live database endpoints (if PostgreSQL is running)...")
+    print("[21/22] Checking that shipments and order statuses stay in step (O6)...")
+    shipment_errors = check_shipment_order_status(app)
+    all_errors.extend(shipment_errors)
+    print("  PASS" if not shipment_errors else f"  FAIL ({len(shipment_errors)} issue(s))")
+
+    print("[22/22] Checking live database endpoints (if PostgreSQL is running)...")
     live_errors, live_msg = check_live_db_endpoints(app)
     all_errors.extend(live_errors)
     print(f"  {live_msg}")

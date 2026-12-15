@@ -5,13 +5,18 @@ from math import ceil
 from flask import Blueprint, abort, flash, redirect, render_template, request, url_for
 from psycopg2 import DataError, errors
 
-from db import execute_query, fetch_all, fetch_one
+from db import execute_query, fetch_all, fetch_one, transaction
+from routes.order_items import LOCK_ORDER_SQL
+from routes.orders import UPDATE_ORDER_STATUS_SQL
 from validation import INVALID_VALUE_MESSAGE, SHIPPING_COST_MAX, parse_decimal, parse_id
 
 shipments_bp = Blueprint("shipments", __name__, url_prefix="/shipments")
 
 CARRIERS = ("DHL", "FedEx", "UPS", "Royal Mail")
 SHIPMENT_STATUSES = ("Preparing", "In Transit", "Delivered", "Returned")
+
+# Order status that follows from a shipment status; the other statuses leave the order alone.
+ORDER_STATUS_BY_SHIPMENT = {"In Transit": "Shipped", "Delivered": "Delivered"}
 
 
 # ---------------------------------------------------------------------------
@@ -80,6 +85,10 @@ LIST_ORDER_OPTIONS_SQL = (
     "ORDER BY o.order_date DESC, o.order_id DESC "
     "LIMIT 500"
 )
+
+GET_SHIPMENT_ORDER_SQL = "SELECT order_id FROM shipments WHERE shipment_id = %s"
+
+LOCK_SHIPMENT_SQL = "SELECT order_id FROM shipments WHERE shipment_id = %s FOR UPDATE"
 
 INSERT_SHIPMENT_SQL = (
     "INSERT INTO shipments "
@@ -151,6 +160,67 @@ def is_tracking_number_taken(tracking_number: str, exclude_id: int = None) -> bo
 def list_order_options() -> list:
     """Return orders for the shipment dispatch dropdown."""
     return fetch_all(LIST_ORDER_OPTIONS_SQL)
+
+
+class ShipmentRuleError(Exception):
+    """Raised inside a transaction when a shipment cannot be saved for its order."""
+
+
+def _lock_open_order(cur, order_id: int) -> dict:
+    """Lock the order until the transaction ends; refuse a missing or cancelled one."""
+    cur.execute(LOCK_ORDER_SQL, (order_id,))
+    order = cur.fetchone()
+    if order is None:
+        raise ShipmentRuleError("Selected order no longer exists.")
+    if order["order_status"] == "Cancelled":
+        raise ShipmentRuleError(
+            f"Order {order['invoice_no']} is cancelled; "
+            "its shipments cannot be created or changed."
+        )
+    return order
+
+
+def save_shipment(data: dict, shipment_id: int = None) -> int:
+    """Insert the shipment, or update shipment_id, and its order's status; return its ID.
+
+    Orders are locked before the shipment, like deleting an order does, and an order cannot
+    be cancelled while a shipment is being saved for it.
+    """
+    with transaction() as cur:
+        order_ids = {data["order_id"]}
+        previous_order_id = None
+        if shipment_id is not None:
+            cur.execute(GET_SHIPMENT_ORDER_SQL, (shipment_id,))
+            current = cur.fetchone()
+            if current is None:
+                abort(404)
+            previous_order_id = current["order_id"]
+            order_ids.add(previous_order_id)
+
+        # Moving a shipment locks both orders; the fixed sequence prevents deadlocks.
+        locked = {order_id: _lock_open_order(cur, order_id) for order_id in sorted(order_ids)}
+
+        if shipment_id is None:
+            cur.execute(INSERT_SHIPMENT_SQL, data)
+            shipment_id = cur.fetchone()["shipment_id"]
+        else:
+            # The shipment may have changed while this request waited for the orders.
+            cur.execute(LOCK_SHIPMENT_SQL, (shipment_id,))
+            current = cur.fetchone()
+            if current is None:
+                abort(404)
+            if current["order_id"] != previous_order_id:
+                raise ShipmentRuleError(
+                    "The shipment was moved to another order in the meantime. Please try again."
+                )
+            cur.execute(UPDATE_SHIPMENT_SQL, {**data, "shipment_id": shipment_id})
+
+        current_status = locked[data["order_id"]]["order_status"]
+        new_status = ORDER_STATUS_BY_SHIPMENT.get(data["shipment_status"])
+        # A delivered order never goes back to Shipped.
+        if new_status and current_status not in (new_status, "Delivered"):
+            cur.execute(UPDATE_ORDER_STATUS_SQL, (new_status, data["order_id"]))
+    return shipment_id
 
 
 # ---------------------------------------------------------------------------
@@ -279,16 +349,16 @@ def create_shipment():
         data, form_errors = validate_shipment_form(request.form)
         if not form_errors:
             try:
-                created = execute_query(INSERT_SHIPMENT_SQL, data, returning=True)
+                shipment_id = save_shipment(data)
                 flash(
-                    f"Shipment #{created['shipment_id']} ({data['tracking_number']}) dispatched.",
+                    f"Shipment #{shipment_id} ({data['tracking_number']}) dispatched.",
                     "success",
                 )
                 return redirect(url_for("shipments.list_shipments"))
             except errors.UniqueViolation:
                 form_errors["tracking_number"] = "Another shipment already uses this tracking number."
-            except errors.ForeignKeyViolation:
-                form_errors["order_id"] = "Selected order no longer exists."
+            except ShipmentRuleError as exc:
+                form_errors["order_id"] = str(exc)
             except DataError:
                 flash(INVALID_VALUE_MESSAGE, "danger")
         return render_template(
@@ -325,9 +395,8 @@ def edit_shipment(shipment_id: int):
     if request.method == "POST":
         data, form_errors = validate_shipment_form(request.form, exclude_id=shipment_id)
         if not form_errors:
-            data["shipment_id"] = shipment_id
             try:
-                execute_query(UPDATE_SHIPMENT_SQL, data)
+                save_shipment(data, shipment_id)
                 flash(
                     f"Shipment #{shipment_id} ({data['tracking_number']}) updated to {data['shipment_status']}.",
                     "success",
@@ -335,8 +404,8 @@ def edit_shipment(shipment_id: int):
                 return redirect(url_for("shipments.list_shipments"))
             except errors.UniqueViolation:
                 form_errors["tracking_number"] = "Another shipment already uses this tracking number."
-            except errors.ForeignKeyViolation:
-                form_errors["order_id"] = "Selected order no longer exists."
+            except ShipmentRuleError as exc:
+                form_errors["order_id"] = str(exc)
             except DataError:
                 flash(INVALID_VALUE_MESSAGE, "danger")
         return render_template(
