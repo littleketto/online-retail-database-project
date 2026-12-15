@@ -3,8 +3,12 @@
 Usage:
     python tests/verify_app.py
     python tests/verify_app.py --live-db
+
+The checks against PostgreSQL run whenever it is reachable, and their changes are rolled back.
+With --live-db an unreachable database is a failure; without it those checks are skipped.
 """
 
+import argparse
 import ast
 import io
 import json
@@ -135,6 +139,68 @@ LINE_TOTAL_SQL = (
 )
 
 EXTRA_BLUEPRINTS = ("auth", "audit", "export", "dashboard")
+
+# Who may use which endpoint (O11), written down independently of the code in routes/auth.py.
+# check_role_matrix() fails for a route missing here, so new routes need a decision.
+PUBLIC_ENDPOINTS = {"static", "health", "auth.login", "auth.logout", "auth.register"}
+ENDPOINT_ROLES = {
+    **dict.fromkeys(
+        (
+            "auth.profile",
+            "dashboard.index", "dashboard.sql_views_summary", "dashboard.analytics_api",
+            "analytics.analytics_index", "search.global_search",
+            "customers.list_customers", "customers.customer_detail",
+            "orders.list_orders", "orders.order_invoice",
+            "categories.list_categories",
+            "products.list_products", "products.product_detail", "products.serve_product_image",
+            "suppliers.list_suppliers", "suppliers.supplier_detail",
+            "shipments.list_shipments",
+            "order_items.list_order_items", "order_items.order_detail_items",
+            "reviews.list_reviews",
+            "payments.list_payments",
+        ),
+        ("viewer", "staff", "admin"),
+    ),
+    **dict.fromkeys(
+        (
+            "export.export_index", "export.export_table_csv", "export.export_table_json",
+            "customers.create_customer", "customers.edit_customer",
+            "orders.create_order", "orders.update_order_status", "orders.cancel_order",
+            "categories.create_category", "categories.edit_category",
+            "products.create_product", "products.edit_product", "products.adjust_product_stock",
+            "suppliers.create_supplier", "suppliers.edit_supplier",
+            "shipments.create_shipment", "shipments.edit_shipment",
+            "order_items.add_order_item", "order_items.edit_order_item",
+            "reviews.create_review", "reviews.edit_review",
+            "reviews.toggle_review_approval", "reviews.bulk_review_approval",
+            "payments.create_payment", "payments.edit_payment",
+        ),
+        ("staff", "admin"),
+    ),
+    **dict.fromkeys(
+        (
+            "audit.list_audit_logs",
+            "auth.manage_users", "auth.update_user_role", "auth.delete_user",
+            "customers.delete_customer", "orders.delete_order", "categories.delete_category",
+            "products.delete_product", "suppliers.delete_supplier", "shipments.delete_shipment",
+            "order_items.delete_order_item", "reviews.delete_review", "payments.delete_payment",
+        ),
+        ("admin",),
+    ),
+}
+
+# Pages requested from the live database, with the roles that must get a 200
+LIVE_ENDPOINTS = {
+    **dict.fromkeys(
+        ("/", "/views", "/api/analytics", "/analytics/", "/search/",
+         *(f"/{entity}/" for entity in MAIN_ENTITIES)),
+        ("viewer", "staff", "admin"),
+    ),
+    **dict.fromkeys(
+        ("/export/", "/export/customers.csv", "/export/customers.json"), ("staff", "admin")
+    ),
+    **dict.fromkeys(("/audit/", "/users"), ("admin",)),
+}
 
 SQL_KEYWORD_RE = re.compile(r"\b(SELECT|INSERT|UPDATE|DELETE)\b", re.IGNORECASE)
 DB_CALL_NAMES = {"fetch_all", "fetch_one", "execute_query", "execute"}
@@ -581,6 +647,71 @@ def check_read_access(app) -> list:
     return errors
 
 
+def is_login_redirect(resp) -> bool:
+    """Return whether the response sends the visitor to the login page."""
+    return resp.status_code == 302 and resp.location.startswith("/login")
+
+
+def check_role_matrix(app) -> list:
+    """O11: verify what anonymous visitors, viewers, staff and admins may do on every route."""
+    errors = []
+    if auth.PUBLIC_ENDPOINTS != PUBLIC_ENDPOINTS:
+        errors.append(f"Unexpected public endpoints: {auth.PUBLIC_ENDPOINTS ^ PUBLIC_ENDPOINTS}")
+    endpoints = {rule.endpoint for rule in app.url_map.iter_rules()}
+    unknown = endpoints - PUBLIC_ENDPOINTS - set(ENDPOINT_ROLES)
+    if unknown:
+        errors.append(f"No roles are defined in ENDPOINT_ROLES for {sorted(unknown)}.")
+    missing = set(ENDPOINT_ROLES) - endpoints
+    if missing:
+        errors.append(f"Routes are missing: {sorted(missing)}.")
+
+    class ReachedDatabase(Exception):
+        """Raised by the first query of a view, which only runs once access was granted."""
+
+    def access(user, method, url):
+        """Return "login", "forbidden", "granted" or an unexpected status code."""
+        client = app.test_client()
+        if user is not None:
+            open_session(client, user)
+        try:
+            resp = client.open(url, method=method, follow_redirects=False)
+        except ReachedDatabase:
+            return "granted"
+        if is_login_redirect(resp):
+            return "login"
+        if resp.status_code == 403:
+            return "forbidden"
+        return "granted" if resp.status_code in (200, 302, 400) else str(resp.status_code)
+
+    users = FakeUsersTable()
+    accounts = {role: users.add(f"matrix_{role}", role) for role in ("admin", "staff", "viewer")}
+    before = [dict(row) for row in users.rows]
+
+    with users.patched(), patch.object(db, "get_connection", side_effect=ReachedDatabase):
+        for rule in app.url_map.iter_rules():
+            allowed = ENDPOINT_ROLES.get(rule.endpoint)
+            if allowed is None:
+                continue  # public, or reported above
+            url = re.sub(
+                r"<(?:\w+:)?(\w+)>",
+                lambda match: "customers" if match[1] == "table_name" else "1",
+                rule.rule,
+            )
+            for method in sorted(rule.methods - {"HEAD", "OPTIONS"}):
+                got = access(None, method, url)
+                if got != "login":
+                    errors.append(f"Anonymous {method} {url}: expected login, got {got}.")
+                for role, user in accounts.items():
+                    expected = "granted" if role in allowed else "forbidden"
+                    got = access(user, method, url)
+                    if got != expected:
+                        errors.append(f"{role} {method} {url}: expected {expected}, got {got}.")
+
+    if users.rows != before:
+        errors.append("The role checks changed a user account.")
+    return errors
+
+
 def check_debug_default() -> list:
     """Verify DEBUG is False unless FLASK_DEBUG explicitly enables it."""
     errors = []
@@ -610,9 +741,26 @@ def check_debug_default() -> list:
     return errors
 
 
+def path_leak_re(root) -> re.Pattern:
+    """Match root as a path of its own, not as part of a URL.
+
+    In Docker the root is /app, which a plain search also finds in /static/js/app.js.
+    """
+    return re.compile(rf"(?<![\w.-]){re.escape(str(root))}(?![\w-])")
+
+
 def check_error_pages() -> list:
     """Verify 404 and 500 responses use the custom pages and leak no internals."""
     errors = []
+    # The Docker path must be told apart from the script tag wherever this test runs.
+    docker_root = path_leak_re("/app")
+    if docker_root.search('<script src="/static/js/app.js"></script>'):
+        errors.append("The path check mistakes /static/js/app.js for the project root /app.")
+    for leak in ('File "/app/db.py", line 1', "cwd=/app", "in /app."):
+        if not docker_root.search(leak):
+            errors.append(f"The path check misses the project root in {leak!r}.")
+    root_re = path_leak_re(ROOT_DIR)
+
     # A separate app: TESTING and DEBUG would re-raise the exception instead of rendering 500.
     app = create_app()
     app.config.update(TESTING=False, DEBUG=False)
@@ -627,9 +775,11 @@ def check_error_pages() -> list:
         html = resp.get_data(as_text=True)
         if resp.status_code != status or heading not in html:
             errors.append(f"GET {url} did not show the custom {status} page ({resp.status_code}).")
-        for leak in (marker, "Traceback", "RuntimeError", ".py", str(ROOT_DIR)):
+        for leak in (marker, "Traceback", "RuntimeError", ".py"):
             if leak in html:
                 errors.append(f"The {status} page for {url} exposes {leak!r}.")
+        if root_re.search(html):
+            errors.append(f"The {status} page for {url} exposes the project path {ROOT_DIR}.")
 
     users = FakeUsersTable()
     with users.patched():
@@ -2739,13 +2889,311 @@ def check_login_security() -> list:
     return errors
 
 
-def check_live_db_endpoints(app) -> tuple:
-    """Optionally test live GET endpoints if PostgreSQL is reachable."""
-    try:
-        from db import fetch_one
+class SavepointConnection:
+    """Wraps a connection so that commit() and rollback() stay inside one open transaction."""
 
+    def __init__(self, conn):
+        self._conn = conn
+        self._execute("SAVEPOINT verify_request")
+
+    def _execute(self, statement):
+        with self._conn.cursor() as cur:
+            cur.execute(statement)
+
+    def cursor(self, *args, **kwargs):
+        return self._conn.cursor(*args, **kwargs)
+
+    def commit(self):
+        self._execute("RELEASE SAVEPOINT verify_request")
+        self._execute("SAVEPOINT verify_request")
+
+    def rollback(self):
+        self._execute("ROLLBACK TO SAVEPOINT verify_request")
+
+
+@contextmanager
+def rolled_back_database():
+    """Run the app on the live database, but undo everything it saves at the end.
+
+    All requests share one transaction, so they see each other's changes and nobody else does.
+    """
+    with db.get_connection() as conn:
+        shared = SavepointConnection(conn)
+
+        @contextmanager
+        def get_connection():
+            try:
+                yield shared
+            except Exception:
+                shared.rollback()  # the real pool does this when the connection is returned
+                raise
+
+        try:
+            with patch.object(db, "get_connection", get_connection):
+                yield
+        finally:
+            conn.rollback()
+
+
+def check_live_roles(app, clients) -> list:
+    """O11: verify the exact status of the live pages for every role, without redirects."""
+    errors = []
+    for url, allowed in LIVE_ENDPOINTS.items():
+        # Following the redirect would turn the login page into a 200.
+        resp = app.test_client().get(url, follow_redirects=False)
+        if not is_login_redirect(resp):
+            errors.append(f"Live anonymous GET {url} was not sent to /login ({resp.status_code}).")
+        for role, client in clients.items():
+            expected = 200 if role in allowed else 403
+            got = client.get(url, follow_redirects=False).status_code
+            if got != expected:
+                errors.append(f"Live {role} GET {url} expected {expected}, got {got}.")
+    return errors
+
+
+def check_live_crud(app, clients) -> list:
+    """O11: add, edit and delete a record of every entity and look at the saved rows.
+
+    Staff add and edit, only the admin deletes, and refused requests must change nothing.
+    """
+    errors = []
+    tag = secrets.token_hex(6).upper()  # the routes store codes and references in uppercase
+    email = f"{tag.lower()}@example.com"
+
+    class Aborted(Exception):
+        """A step failed that the following ones depend on."""
+
+    def rows(table, column, value):
+        return db.fetch_all(f"SELECT * FROM {table} WHERE {column} = %s", (value,))
+
+    def record(table, record_id):
+        found = rows(table, AUDITED_TABLES[table], record_id)
+        return found[0] if found else None
+
+    def request(role, method, url, status, form=None):
+        try:
+            resp = clients[role].open(url, method=method, data=form, follow_redirects=False)
+        except Exception as exc:
+            raise Aborted(f"CRUD: {role} {method} {url} raised {exc!r}.") from exc
+        if resp.status_code != status or is_login_redirect(resp):
+            errors.append(
+                f"CRUD: {role} {method} {url} expected {status}, "
+                f"got {resp.status_code} {resp.location or ''}".rstrip() + "."
+            )
+
+    def create(table, url, form, column, value, page=True):
+        """Add a record, found again by a unique column, and return its key."""
+        request("viewer", "POST", url, 403, form)
+        if rows(table, column, value):
+            raise Aborted(f"CRUD: a viewer added a row to {table}.")
+        if page:
+            request("staff", "GET", url, 200)
+        request("staff", "POST", url, 302, form)
+        found = rows(table, column, value)
+        if len(found) != 1:
+            raise Aborted(f"CRUD: POST {url} saved {len(found)} rows in {table}, not 1.")
+        return found[0][AUDITED_TABLES[table]]
+
+    def edit(table, record_id, url, form, changes, role="staff", denied=("viewer",), page=True):
+        """Change a record and compare the columns in changes with the saved row."""
+        before = record(table, record_id)
+        for other in denied:
+            if page:
+                request(other, "GET", url, 403)
+            request(other, "POST", url, 403, form)
+            if record(table, record_id) != before:
+                errors.append(f"CRUD: a {other} changed a row of {table}.")
+        if page:
+            request(role, "GET", url, 200)
+        request(role, "POST", url, 302, form)
+        after = record(table, record_id) or {}
+        saved = {column: after.get(column) for column in changes}
+        if saved != changes:
+            errors.append(f"CRUD: POST {url} saved {saved} in {table}, expected {changes}.")
+
+    def delete(table, record_id, url):
+        for other in ("viewer", "staff"):
+            request(other, "POST", url, 403)
+            if record(table, record_id) is None:
+                raise Aborted(f"CRUD: a {other} deleted a row of {table}.")
+        request("admin", "POST", url, 302)
+        if record(table, record_id) is not None:
+            raise Aborted(f"CRUD: POST {url} did not delete the row from {table}.")
+
+    def expect_stock(product_id, stock, case):
+        got = record("products", product_id)["stock_quantity"]
+        if got != stock:
+            errors.append(f"CRUD: {case}: expected a stock of {stock}, got {got}.")
+
+    try:
+        form = {"first_name": "Crud", "last_name": "Check", "email": email, "country": "Nowhere"}
+        customer_id = create("customers", "/customers/new", form, "email", email)
+        edit(
+            "customers", customer_id, f"/customers/{customer_id}/edit",
+            {**form, "city": "Leeds"}, {"city": "Leeds", "email": email},
+        )
+
+        form = {
+            "company_name": tag, "contact_name": "Crud", "contact_email": email,
+            "country": "Nowhere", "lead_time_days": "7",
+        }
+        supplier_id = create("suppliers", "/suppliers/new", form, "company_name", tag)
+        edit(
+            "suppliers", supplier_id, f"/suppliers/{supplier_id}/edit",
+            {**form, "lead_time_days": "9"}, {"lead_time_days": 9},
+        )
+
+        form = {"category_name": tag, "department": "Check", "tax_rate": "0.18"}
+        category_id = create("categories", "/categories/new", form, "category_name", tag)
+        edit(
+            "categories", category_id, f"/categories/{category_id}/edit",
+            {**form, "tax_rate": "0.08", "is_active": "1"},
+            {"tax_rate": Decimal("0.08"), "is_active": True},
+        )
+
+        form = {
+            "stock_code": tag, "product_name": "Crud Check", "category_id": category_id,
+            "supplier_id": supplier_id, "unit_price": "1.00", "stock_quantity": "5",
+        }
+        product_id = create("products", "/products/new", form, "stock_code", tag)
+        edit(
+            "products", product_id, f"/products/{product_id}/edit",
+            {**form, "unit_price": "2.50", "stock_quantity": "10"},
+            {"unit_price": Decimal("2.50"), "stock_quantity": 10},
+        )
+
+        form = {
+            "customer_id": customer_id, "invoice_no": tag, "payment_method": "PayPal",
+            "shipping_address": "Nowhere",
+        }
+        order_id = create("orders", "/orders/new", form, "invoice_no", tag)
+        edit(
+            "orders", order_id, f"/orders/{order_id}/status",
+            {"order_status": "Processing"}, {"order_status": "Processing"},
+        )
+
+        form = {"product_id": product_id, "quantity": "3", "unit_price": "2.50"}
+        item_id = create(
+            "order_items", f"/order_items/order/{order_id}/add", form, "order_id", order_id,
+            page=False,
+        )
+        expect_stock(product_id, 7, "Added line item")
+        edit(
+            "order_items", item_id, f"/order_items/{item_id}/edit",
+            {**form, "quantity": "5"}, {"quantity": 5, "line_total": Decimal("12.50")},
+        )
+        expect_stock(product_id, 5, "Edited line item")
+        total = record("orders", order_id)["total_amount"]
+        if total != Decimal("12.50"):
+            errors.append(f"CRUD: the order total is {total}, expected 12.50.")
+
+        form = {
+            "order_id": order_id, "transaction_ref": tag, "amount": "10.00",
+            "payment_status": "Completed",
+        }
+        payment_id = create("payments", "/payments/new", form, "transaction_ref", tag)
+        edit(
+            "payments", payment_id, f"/payments/{payment_id}/edit",
+            {**form, "amount": "12.00"}, {"amount": Decimal("12.00"), "customer_id": customer_id},
+        )
+
+        form = {
+            "order_id": order_id, "carrier_name": "DHL", "tracking_number": tag,
+            "shipping_cost": "5.00", "shipping_date": "2026-01-10",
+            "shipment_status": "Preparing",
+        }
+        shipment_id = create("shipments", "/shipments/new", form, "tracking_number", tag)
+        edit(
+            "shipments", shipment_id, f"/shipments/{shipment_id}/edit",
+            {**form, "carrier_name": "UPS"}, {"carrier_name": "UPS"},
+        )
+
+        form = {
+            "product_id": product_id, "customer_id": customer_id, "rating": "5",
+            "review_title": "Crud", "review_text": "Check",
+        }
+        review_id = create("reviews", "/reviews/new", form, "product_id", product_id)
+        edit(
+            "reviews", review_id, f"/reviews/{review_id}/edit",
+            {**form, "rating": "4"}, {"rating": 4},
+        )
+
+        for url in (
+            f"/customers/{customer_id}", f"/suppliers/{supplier_id}", f"/products/{product_id}",
+            f"/orders/{order_id}/invoice", f"/order_items/order/{order_id}",
+        ):
+            request("viewer", "GET", url, 200)
+
+        # Accounts are created by registering, and only an admin may change or delete them.
+        username, password = f"crud_{tag}", secrets.token_urlsafe(16)
+        resp = app.test_client().post("/register", data={
+            "username": username, "email": email,
+            "password": password, "confirm_password": password,
+        })
+        found = rows("users", "username", username)
+        if resp.status_code != 302 or [row["role"] for row in found] != ["viewer"]:
+            raise Aborted(f"CRUD: the registration did not create a viewer ({resp.status_code}).")
+        user_id = found[0]["user_id"]
+        edit(
+            "users", user_id, f"/users/{user_id}/role", {"role": "staff"}, {"role": "staff"},
+            role="admin", denied=("viewer", "staff"), page=False,
+        )
+        delete("users", user_id, f"/users/{user_id}/delete")
+
+        # Referencing records first
+        delete("reviews", review_id, f"/reviews/{review_id}/delete")
+        delete("shipments", shipment_id, f"/shipments/{shipment_id}/delete")
+        delete("payments", payment_id, f"/payments/{payment_id}/delete")
+        delete("order_items", item_id, f"/order_items/{item_id}/delete")
+        expect_stock(product_id, 10, "Deleted line item")
+        delete("orders", order_id, f"/orders/{order_id}/delete")
+        delete("products", product_id, f"/products/{product_id}/delete")
+        delete("categories", category_id, f"/categories/{category_id}/delete")
+        delete("suppliers", supplier_id, f"/suppliers/{supplier_id}/delete")
+        delete("customers", customer_id, f"/customers/{customer_id}/delete")
+    except Aborted as exc:
+        errors.append(str(exc))
+
+    return errors
+
+
+def check_live_access(app) -> list:
+    """O11: log in with one real account per role and run the live role and CRUD checks."""
+    errors = []
+    tag = secrets.token_hex(6)
+    password = secrets.token_urlsafe(16)
+    clients = {}
+    auth.login_limiter.reset()
+    with rolled_back_database():
+        for role in ("viewer", "staff", "admin"):
+            username = f"verify_{role}_{tag}"
+            db.execute_query(auth.INSERT_USER_SQL, {
+                "username": username,
+                "email": f"{username}@example.com",
+                "password_hash": auth.generate_password_hash(password),
+                "role": role,
+            })
+            clients[role] = app.test_client()
+            resp = clients[role].post("/login", data={"username": username, "password": password})
+            if resp.status_code != 302 or is_login_redirect(resp):
+                return [f"Live login as {role} failed ({resp.status_code})."]
+        errors.extend(check_live_roles(app, clients))
+        errors.extend(check_live_crud(app, clients))
+
+    if db.fetch_all("SELECT 1 FROM users WHERE username LIKE %s", (f"%{tag}",)):
+        errors.append("The accounts of the live checks were not rolled back.")
+    return errors
+
+
+def check_live_db_endpoints(app, required: bool = False) -> tuple:
+    """Run the checks against PostgreSQL; if it is unreachable, fail if required, else skip."""
+    fetch_one = db.fetch_one
+    try:
         fetch_one("SELECT 1 AS ok")
     except Exception as exc:
+        if required:
+            message = f"--live-db was given, but PostgreSQL is not reachable: {exc}"
+            return [message], "Live DB checks could not run."
         return [], f"Skipped live DB checks (PostgreSQL not reachable: {exc})"
 
     errors = []
@@ -2775,155 +3223,157 @@ def check_live_db_endpoints(app) -> tuple:
     except psycopg2.Error as exc:
         errors.append(f"Live redundant data check failed (O3): {exc}")
 
-    client = app.test_client()
-    # Without a session every endpoint redirects to /login, which would pass as a 200.
-    # The account is fake, so no user has to be created in the real database.
-    users = FakeUsersTable()
-    open_session(client, users.add("verify_admin", "admin"))
+    try:
+        errors.extend(check_live_access(app))
+    except psycopg2.Error as exc:
+        errors.append(f"Live role and CRUD check failed (O11): {exc}")
 
-    endpoints = [
-        "/",
-        "/api/analytics",
-        "/audit/",
-        "/export/",
-        "/export/customers.csv",
-    ] + [f"/{entity}/" for entity in MAIN_ENTITIES]
-
-    with users.patched():
-        for ep in endpoints:
-            resp = client.get(ep, follow_redirects=True)
-            if resp.status_code != 200:
-                errors.append(f"Live GET {ep} returned {resp.status_code}")
-
-    return errors, f"Verified {len(endpoints)} live endpoints against PostgreSQL."
+    if errors:
+        return errors, "Live DB checks found problems."
+    return errors, f"Verified {len(LIVE_ENDPOINTS)} live endpoints against PostgreSQL."
 
 
 def main() -> int:
+    parser = argparse.ArgumentParser(description="Verify the application.")
+    parser.add_argument(
+        "--live-db",
+        action="store_true",
+        help="fail if PostgreSQL is unreachable instead of skipping the live checks",
+    )
+    args = parser.parse_args()
+
     app = create_app()
     # The checks post forms without loading them first; check_login_security() covers CSRF.
     app.config.update(TESTING=True, CSRF_ENABLED=False)
 
     all_errors = []
 
-    print("[1/24]Checking blueprint and CRUD route registration...")
+    print("[1/25]Checking blueprint and CRUD route registration...")
     bp_errors = check_blueprints_and_routes(app)
     all_errors.extend(bp_errors)
     print("  PASS" if not bp_errors else f"  FAIL ({len(bp_errors)} issue(s))")
 
-    print("[2/24]Checking /health, /login, and /logout session flow...")
+    print("[2/25]Checking /health, /login, and /logout session flow...")
     auth_errors = check_auth_and_health(app)
     all_errors.extend(auth_errors)
     print("  PASS" if not auth_errors else f"  FAIL ({len(auth_errors)} issue(s))")
 
-    print("[3/24]Running static SQL injection safety checks...")
+    print("[3/25]Running static SQL injection safety checks...")
     sql_errors = check_sql_safety()
     all_errors.extend(sql_errors)
     print("  PASS" if not sql_errors else f"  FAIL ({len(sql_errors)} issue(s))")
 
-    print("[4/24]Checking that FLASK_SECRET_KEY is mandatory...")
+    print("[4/25]Checking that FLASK_SECRET_KEY is mandatory...")
     key_errors = check_secret_key_required()
     all_errors.extend(key_errors)
     print("  PASS" if not key_errors else f"  FAIL ({len(key_errors)} issue(s))")
 
-    print("[5/24]Checking first-admin bootstrap and absence of default credentials...")
+    print("[5/25]Checking first-admin bootstrap and absence of default credentials...")
     bootstrap_errors = check_admin_bootstrap(app)
     all_errors.extend(bootstrap_errors)
     print("  PASS" if not bootstrap_errors else f"  FAIL ({len(bootstrap_errors)} issue(s))")
 
-    print("[6/24] Checking login on read pages and role limits on exports...")
+    print("[6/25] Checking login on read pages and role limits on exports...")
     access_errors = check_read_access(app)
     all_errors.extend(access_errors)
     print("  PASS" if not access_errors else f"  FAIL ({len(access_errors)} issue(s))")
 
-    print("[7/24] Checking reserved and duplicate usernames on registration...")
+    print("[7/25] Checking reserved and duplicate usernames on registration...")
     register_errors = check_registration(app)
     all_errors.extend(register_errors)
     print("  PASS" if not register_errors else f"  FAIL ({len(register_errors)} issue(s))")
 
-    print("[8/24] Checking that open sessions follow role, deletion and password changes...")
+    print("[8/25] Checking that open sessions follow role, deletion and password changes...")
     session_errors = check_session_revocation(app)
     all_errors.extend(session_errors)
     print("  PASS" if not session_errors else f"  FAIL ({len(session_errors)} issue(s))")
 
-    print("[9/24] Checking that debug mode is off by default...")
+    print("[9/25] Checking that debug mode is off by default...")
     debug_errors = check_debug_default()
     all_errors.extend(debug_errors)
     print("  PASS" if not debug_errors else f"  FAIL ({len(debug_errors)} issue(s))")
 
-    print("[10/24] Checking the custom 404 and 500 pages...")
+    print("[10/25] Checking the custom 404 and 500 pages...")
     page_errors = check_error_pages()
     all_errors.extend(page_errors)
     print("  PASS" if not page_errors else f"  FAIL ({len(page_errors)} issue(s))")
 
-    print("[11/24] Checking that line item changes keep the stock consistent...")
+    print("[11/25] Checking that line item changes keep the stock consistent...")
     stock_errors = check_order_item_stock(app)
     all_errors.extend(stock_errors)
     print("  PASS" if not stock_errors else f"  FAIL ({len(stock_errors)} issue(s))")
 
-    print("[12/24] Checking that cancelled and deleted orders return their stock...")
+    print("[12/25] Checking that cancelled and deleted orders return their stock...")
     restore_errors = check_order_stock_restore(app)
     all_errors.extend(restore_errors)
     print("  PASS" if not restore_errors else f"  FAIL ({len(restore_errors)} issue(s))")
 
-    print("[13/24] Checking that payments stay consistent with their orders (Y8)...")
+    print("[13/25] Checking that payments stay consistent with their orders (Y8)...")
     payment_errors = check_payment_consistency(app)
     all_errors.extend(payment_errors)
     print("  PASS" if not payment_errors else f"  FAIL ({len(payment_errors)} issue(s))")
 
-    print("[14/24] Checking that requests wait for a free database connection (Y9)...")
+    print("[14/25] Checking that requests wait for a free database connection (Y9)...")
     pool_errors = check_connection_pool()
     all_errors.extend(pool_errors)
     print("  PASS" if not pool_errors else f"  FAIL ({len(pool_errors)} issue(s))")
 
-    print("[15/24] Checking that database triggers write the audit log (Y10)...")
+    print("[15/25] Checking that database triggers write the audit log (Y10)...")
     audit_errors = check_audit_log(app)
     all_errors.extend(audit_errors)
     print("  PASS" if not audit_errors else f"  FAIL ({len(audit_errors)} issue(s))")
 
-    print("[16/24] Checking that the schema rejects invalid data (O1)...")
+    print("[16/25] Checking that the schema rejects invalid data (O1)...")
     check_errors = check_schema_constraints()
     all_errors.extend(check_errors)
     print("  PASS" if not check_errors else f"  FAIL ({len(check_errors)} issue(s))")
 
-    print("[17/24] Checking that duplicate records are rejected with a message (O2)...")
+    print("[17/25] Checking that duplicate records are rejected with a message (O2)...")
     duplicate_errors = check_duplicate_records(app)
     all_errors.extend(duplicate_errors)
     print("  PASS" if not duplicate_errors else f"  FAIL ({len(duplicate_errors)} issue(s))")
 
-    print("[18/24] Checking that derived values and images are stored only once (O3)...")
+    print("[18/25] Checking that derived values and images are stored only once (O3)...")
     redundancy_errors = check_redundant_data(app)
     all_errors.extend(redundancy_errors)
     print("  PASS" if not redundancy_errors else f"  FAIL ({len(redundancy_errors)} issue(s))")
 
-    print("[19/24] Checking that payments use GBP as their only currency (O4)...")
+    print("[19/25] Checking that payments use GBP as their only currency (O4)...")
     currency_errors = check_single_currency(app)
     all_errors.extend(currency_errors)
     print("  PASS" if not currency_errors else f"  FAIL ({len(currency_errors)} issue(s))")
 
-    print("[20/24] Checking that invalid input is refused without a server error (O5)...")
+    print("[20/25] Checking that invalid input is refused without a server error (O5)...")
     input_errors = check_invalid_input()
     all_errors.extend(input_errors)
     print("  PASS" if not input_errors else f"  FAIL ({len(input_errors)} issue(s))")
 
-    print("[21/24] Checking that shipments and order statuses stay in step (O6)...")
+    print("[21/25] Checking that shipments and order statuses stay in step (O6)...")
     shipment_errors = check_shipment_order_status(app)
     all_errors.extend(shipment_errors)
     print("  PASS" if not shipment_errors else f"  FAIL ({len(shipment_errors)} issue(s))")
 
-    print("[22/24] Checking that new orders always start with a zero total (O7)...")
+    print("[22/25] Checking that new orders always start with a zero total (O7)...")
     total_errors = check_order_total_not_editable(app)
     all_errors.extend(total_errors)
     print("  PASS" if not total_errors else f"  FAIL ({len(total_errors)} issue(s))")
 
-    print("[23/24] Checking CSRF tokens, the login limit and password length (O8)...")
+    print("[23/25] Checking CSRF tokens, the login limit and password length (O8)...")
     login_errors = check_login_security()
     all_errors.extend(login_errors)
     print("  PASS" if not login_errors else f"  FAIL ({len(login_errors)} issue(s))")
 
-    print("[24/24] Checking live database endpoints (if PostgreSQL is running)...")
-    live_errors, live_msg = check_live_db_endpoints(app)
+    print("[24/25] Checking the permissions of every role on every route (O11)...")
+    role_errors = check_role_matrix(app)
+    all_errors.extend(role_errors)
+    print("  PASS" if not role_errors else f"  FAIL ({len(role_errors)} issue(s))")
+
+    print("[25/25] Checking roles, CRUD and constraints on the live database...")
+    live_errors, live_msg = check_live_db_endpoints(app, required=args.live_db)
     all_errors.extend(live_errors)
     print(f"  {live_msg}")
+    if live_errors:
+        print(f"  FAIL ({len(live_errors)} issue(s))")
 
     if all_errors:
         print("\nVerification FAILED:")

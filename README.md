@@ -123,12 +123,12 @@ The command refuses to run once any admin exists. Clear `ADMIN_PASSWORD` from `.
 ```bash
 python tests/verify_app.py --live-db
 ```
-Besides the offline checks, this tests the running database: the `users` and `payments` tables, the audit triggers and the main pages. Its test rows are rolled back. The installation is correct when the output contains both of these lines:
+Besides the offline checks, this tests the running database: the `users` and `payments` tables, the audit triggers, the main pages for every role, and adding, editing and deleting records. Its test rows are rolled back. The installation is correct when the output contains both of these lines:
 ```text
-Verified 14 live endpoints against PostgreSQL.
+Verified 19 live endpoints against PostgreSQL.
 All verification checks PASSED.
 ```
-`Skipped live DB checks` means that the database was **not** tested, even if the script reports `PASSED`: check that the container is running and that `APP_DB_PASSWORD` is correct. If a table or trigger is reported as missing or outdated, [apply the schema again](#applying-schema-updates-to-an-existing-volume).
+With `--live-db`, the script fails if it cannot reach PostgreSQL: check that the container is running and that `APP_DB_PASSWORD` is correct. Without the flag it only reports `Skipped live DB checks`, which means that the database was **not** tested. If a table or trigger is reported as missing or outdated, [apply the schema again](#applying-schema-updates-to-an-existing-volume).
 
 ### 8. Run the Application
 ```bash
