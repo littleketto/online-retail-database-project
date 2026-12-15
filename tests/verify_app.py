@@ -2386,7 +2386,7 @@ def check_invalid_input() -> list:
     }
     order = {
         "customer_id": "1", "invoice_no": "INV-1", "payment_method": "PayPal",
-        "shipping_address": "Nowhere", "total_amount": "0",
+        "shipping_address": "Nowhere",
     }
     payment = {"order_id": "1", "transaction_ref": "TXN-O5", "amount": "10.00"}
     review = {
@@ -2415,7 +2415,7 @@ def check_invalid_input() -> list:
         (shipments, "/shipments/new", shipment, {
             "shipping_cost": ("999999.99", "1000000"), "order_id": max_id,
         }),
-        (orders, "/orders/new", order, {"total_amount": max_money, "customer_id": max_id}),
+        (orders, "/orders/new", order, {"customer_id": max_id}),
         (payments, "/payments/new", payment, {"amount": max_money, "order_id": max_id}),
         (reviews, "/reviews/new", review, {
             "rating": ("5", "6"), "product_id": max_id, "customer_id": max_id,
@@ -2565,6 +2565,45 @@ def check_invalid_input() -> list:
     return errors
 
 
+def check_order_total_not_editable(app) -> list:
+    """O7: verify a new order always starts at 0.00, whatever total the client sends."""
+    errors = []
+    users = FakeUsersTable()
+    client = app.test_client()
+    open_session(client, users.add("total_admin", "admin"))
+    form = {
+        "customer_id": "1", "invoice_no": "INV-O7", "payment_method": "PayPal",
+        "shipping_address": "Nowhere",
+    }
+
+    def fetch_one(query, params=None):
+        """The customer exists and the invoice number is still free."""
+        return None if query == orders.INVOICE_TAKEN_SQL else {"customer_id": 1}
+
+    insert = Mock(return_value={"order_id": 1})
+    with users.patched(), patch.multiple(
+        orders, fetch_one=fetch_one, fetch_all=Mock(return_value=[]), execute_query=insert
+    ):
+        resp = client.get("/orders/new")
+        html = resp.get_data(as_text=True)
+        if resp.status_code != 200 or 'name="shipping_address"' not in html:
+            errors.append(f"GET /orders/new did not show the order form ({resp.status_code}).")
+        if 'name="total_amount"' in html:
+            errors.append("The new order form still has a total_amount field.")
+
+        for fields in ({}, {"total_amount": "500"}, {"total_amount": "-1"}, {"total_amount": "x"}):
+            insert.reset_mock()
+            status = client.post("/orders/new", data={**form, **fields}).status_code
+            if status != 302 or not insert.called:
+                errors.append(f"POST /orders/new with {fields} did not create an order ({status}).")
+                continue
+            query, params = insert.call_args.args
+            if query != orders.INSERT_ORDER_SQL or params["total_amount"] != Decimal("0.00"):
+                errors.append(f"POST /orders/new with {fields} saved {params['total_amount']}.")
+
+    return errors
+
+
 def check_live_db_endpoints(app) -> tuple:
     """Optionally test live GET endpoints if PostgreSQL is reachable."""
     try:
@@ -2630,112 +2669,117 @@ def main() -> int:
 
     all_errors = []
 
-    print("[1/22]Checking blueprint and CRUD route registration...")
+    print("[1/23]Checking blueprint and CRUD route registration...")
     bp_errors = check_blueprints_and_routes(app)
     all_errors.extend(bp_errors)
     print("  PASS" if not bp_errors else f"  FAIL ({len(bp_errors)} issue(s))")
 
-    print("[2/22]Checking /health, /login, and /logout session flow...")
+    print("[2/23]Checking /health, /login, and /logout session flow...")
     auth_errors = check_auth_and_health(app)
     all_errors.extend(auth_errors)
     print("  PASS" if not auth_errors else f"  FAIL ({len(auth_errors)} issue(s))")
 
-    print("[3/22]Running static SQL injection safety checks...")
+    print("[3/23]Running static SQL injection safety checks...")
     sql_errors = check_sql_safety()
     all_errors.extend(sql_errors)
     print("  PASS" if not sql_errors else f"  FAIL ({len(sql_errors)} issue(s))")
 
-    print("[4/22]Checking that FLASK_SECRET_KEY is mandatory...")
+    print("[4/23]Checking that FLASK_SECRET_KEY is mandatory...")
     key_errors = check_secret_key_required()
     all_errors.extend(key_errors)
     print("  PASS" if not key_errors else f"  FAIL ({len(key_errors)} issue(s))")
 
-    print("[5/22]Checking first-admin bootstrap and absence of default credentials...")
+    print("[5/23]Checking first-admin bootstrap and absence of default credentials...")
     bootstrap_errors = check_admin_bootstrap(app)
     all_errors.extend(bootstrap_errors)
     print("  PASS" if not bootstrap_errors else f"  FAIL ({len(bootstrap_errors)} issue(s))")
 
-    print("[6/22] Checking login on read pages and role limits on exports...")
+    print("[6/23] Checking login on read pages and role limits on exports...")
     access_errors = check_read_access(app)
     all_errors.extend(access_errors)
     print("  PASS" if not access_errors else f"  FAIL ({len(access_errors)} issue(s))")
 
-    print("[7/22] Checking reserved and duplicate usernames on registration...")
+    print("[7/23] Checking reserved and duplicate usernames on registration...")
     register_errors = check_registration(app)
     all_errors.extend(register_errors)
     print("  PASS" if not register_errors else f"  FAIL ({len(register_errors)} issue(s))")
 
-    print("[8/22] Checking that open sessions follow role, deletion and password changes...")
+    print("[8/23] Checking that open sessions follow role, deletion and password changes...")
     session_errors = check_session_revocation(app)
     all_errors.extend(session_errors)
     print("  PASS" if not session_errors else f"  FAIL ({len(session_errors)} issue(s))")
 
-    print("[9/22] Checking that debug mode is off by default...")
+    print("[9/23] Checking that debug mode is off by default...")
     debug_errors = check_debug_default()
     all_errors.extend(debug_errors)
     print("  PASS" if not debug_errors else f"  FAIL ({len(debug_errors)} issue(s))")
 
-    print("[10/22] Checking the custom 404 and 500 pages...")
+    print("[10/23] Checking the custom 404 and 500 pages...")
     page_errors = check_error_pages()
     all_errors.extend(page_errors)
     print("  PASS" if not page_errors else f"  FAIL ({len(page_errors)} issue(s))")
 
-    print("[11/22] Checking that line item changes keep the stock consistent...")
+    print("[11/23] Checking that line item changes keep the stock consistent...")
     stock_errors = check_order_item_stock(app)
     all_errors.extend(stock_errors)
     print("  PASS" if not stock_errors else f"  FAIL ({len(stock_errors)} issue(s))")
 
-    print("[12/22] Checking that cancelled and deleted orders return their stock...")
+    print("[12/23] Checking that cancelled and deleted orders return their stock...")
     restore_errors = check_order_stock_restore(app)
     all_errors.extend(restore_errors)
     print("  PASS" if not restore_errors else f"  FAIL ({len(restore_errors)} issue(s))")
 
-    print("[13/22] Checking that payments stay consistent with their orders (Y8)...")
+    print("[13/23] Checking that payments stay consistent with their orders (Y8)...")
     payment_errors = check_payment_consistency(app)
     all_errors.extend(payment_errors)
     print("  PASS" if not payment_errors else f"  FAIL ({len(payment_errors)} issue(s))")
 
-    print("[14/22] Checking that requests wait for a free database connection (Y9)...")
+    print("[14/23] Checking that requests wait for a free database connection (Y9)...")
     pool_errors = check_connection_pool()
     all_errors.extend(pool_errors)
     print("  PASS" if not pool_errors else f"  FAIL ({len(pool_errors)} issue(s))")
 
-    print("[15/22] Checking that database triggers write the audit log (Y10)...")
+    print("[15/23] Checking that database triggers write the audit log (Y10)...")
     audit_errors = check_audit_log(app)
     all_errors.extend(audit_errors)
     print("  PASS" if not audit_errors else f"  FAIL ({len(audit_errors)} issue(s))")
 
-    print("[16/22] Checking that the schema rejects invalid data (O1)...")
+    print("[16/23] Checking that the schema rejects invalid data (O1)...")
     check_errors = check_schema_constraints()
     all_errors.extend(check_errors)
     print("  PASS" if not check_errors else f"  FAIL ({len(check_errors)} issue(s))")
 
-    print("[17/22] Checking that duplicate records are rejected with a message (O2)...")
+    print("[17/23] Checking that duplicate records are rejected with a message (O2)...")
     duplicate_errors = check_duplicate_records(app)
     all_errors.extend(duplicate_errors)
     print("  PASS" if not duplicate_errors else f"  FAIL ({len(duplicate_errors)} issue(s))")
 
-    print("[18/22] Checking that derived values and images are stored only once (O3)...")
+    print("[18/23] Checking that derived values and images are stored only once (O3)...")
     redundancy_errors = check_redundant_data(app)
     all_errors.extend(redundancy_errors)
     print("  PASS" if not redundancy_errors else f"  FAIL ({len(redundancy_errors)} issue(s))")
 
-    print("[19/22] Checking that payments use GBP as their only currency (O4)...")
+    print("[19/23] Checking that payments use GBP as their only currency (O4)...")
     currency_errors = check_single_currency(app)
     all_errors.extend(currency_errors)
     print("  PASS" if not currency_errors else f"  FAIL ({len(currency_errors)} issue(s))")
 
-    print("[20/22] Checking that invalid input is refused without a server error (O5)...")
+    print("[20/23] Checking that invalid input is refused without a server error (O5)...")
     input_errors = check_invalid_input()
     all_errors.extend(input_errors)
     print("  PASS" if not input_errors else f"  FAIL ({len(input_errors)} issue(s))")
 
-    print("[21/22] Checking that shipments and order statuses stay in step (O6)...")
+    print("[21/23] Checking that shipments and order statuses stay in step (O6)...")
     shipment_errors = check_shipment_order_status(app)
     all_errors.extend(shipment_errors)
     print("  PASS" if not shipment_errors else f"  FAIL ({len(shipment_errors)} issue(s))")
 
-    print("[22/22] Checking live database endpoints (if PostgreSQL is running)...")
+    print("[22/23] Checking that new orders always start with a zero total (O7)...")
+    total_errors = check_order_total_not_editable(app)
+    all_errors.extend(total_errors)
+    print("  PASS" if not total_errors else f"  FAIL ({len(total_errors)} issue(s))")
+
+    print("[23/23] Checking live database endpoints (if PostgreSQL is running)...")
     live_errors, live_msg = check_live_db_endpoints(app)
     all_errors.extend(live_errors)
     print(f"  {live_msg}")

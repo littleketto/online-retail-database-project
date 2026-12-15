@@ -9,7 +9,7 @@ from psycopg2 import DataError, errors
 
 from db import execute_query, fetch_all, fetch_one, transaction
 from routes.order_items import INCREMENT_PRODUCT_STOCK_SQL, LOCK_ORDER_SQL
-from validation import INTEGER_MAX, INVALID_VALUE_MESSAGE, parse_decimal, parse_id
+from validation import INTEGER_MAX, INVALID_VALUE_MESSAGE, parse_id
 
 orders_bp = Blueprint("orders", __name__, url_prefix="/orders")
 
@@ -285,12 +285,8 @@ def validate_order_form(form):
     elif len(data["shipping_address"]) > 500:
         form_errors["shipping_address"] = "Shipping address must be at most 500 characters."
 
-    total_amount = (form.get("total_amount") or "0").strip()
-    try:
-        data["total_amount"] = parse_decimal(total_amount, "Total amount")
-    except ValueError as exc:
-        form_errors["total_amount"] = str(exc)
-        data["total_amount"] = total_amount
+    # Never taken from the form: trg_order_items_sync_total derives it from the line items.
+    data["total_amount"] = Decimal("0.00")
 
     return data, form_errors
 
