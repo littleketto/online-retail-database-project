@@ -10,6 +10,9 @@ reviews_bp = Blueprint("reviews", __name__, url_prefix="/reviews")
 
 REVIEWS_PER_PAGE = 20
 VALID_RATINGS = (1, 2, 3, 4, 5)
+DUPLICATE_REVIEW_MESSAGE = (
+    "This customer has already reviewed this product. Edit the existing review instead."
+)
 
 
 # ---------------------------------------------------------------------------
@@ -315,6 +318,8 @@ def create_review():
                 created = execute_query(INSERT_REVIEW_SQL, data, returning=True)
             except errors.ForeignKeyViolation:
                 flash("Selected product or customer no longer exists.", "danger")
+            except errors.UniqueViolation:
+                flash(DUPLICATE_REVIEW_MESSAGE, "danger")
             else:
                 flash(
                     f"Review #{created['review_id']} ({data['rating']}/5 stars) submitted.",
@@ -361,6 +366,8 @@ def edit_review(review_id: int):
                 execute_query(UPDATE_REVIEW_SQL, data)
             except errors.ForeignKeyViolation:
                 flash("Selected product or customer no longer exists.", "danger")
+            except errors.UniqueViolation:
+                flash(DUPLICATE_REVIEW_MESSAGE, "danger")
             else:
                 flash(f"Review #{review_id} was updated.", "success")
                 return redirect(url_for("reviews.list_reviews"))

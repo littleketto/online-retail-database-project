@@ -41,7 +41,7 @@ if not os.environ.get("APP_DB_PASSWORD", "").strip():
 import db
 from app import create_app
 from config import Config
-from routes import auth, export, order_items, orders, payments
+from routes import auth, customers, export, order_items, orders, payments, reviews
 
 MAIN_ENTITIES = (
     "customers",
@@ -105,6 +105,12 @@ CHECK_CONSTRAINTS = {
         for column in columns
     },
 }
+
+# UNIQUE constraints of sql/schema.sql against duplicate records (O2): (table, name, columns)
+UNIQUE_CONSTRAINTS = (
+    ("order_items", "uq_order_items_order_product", "order_id, product_id"),
+    ("reviews", "uq_reviews_product_customer", "product_id, customer_id"),
+)
 
 EXTRA_BLUEPRINTS = ("auth", "audit", "export", "dashboard")
 
@@ -628,6 +634,7 @@ class FakeStockDb:
         self.queries = []
         self.open = False
         self.deleted_while_waiting = False
+        self.duplicate = False  # the order already has a line item for the product
         self._row = None
 
     @contextmanager
@@ -676,6 +683,8 @@ class FakeStockDb:
         elif query == order_items.UPDATE_ORDER_ITEM_SQL:
             self.quantity = params["quantity"]
         elif query == order_items.INSERT_ORDER_ITEM_SQL:
+            if self.duplicate:
+                raise psycopg2.errors.UniqueViolation("duplicate key")
             self._row = {"item_id": 2}
         elif query == order_items.GET_ORDER_TOTAL_SQL:
             self._row = {"total_amount": Decimal("1.00")}
@@ -1649,6 +1658,181 @@ def check_live_constraints() -> list:
     return errors
 
 
+def check_duplicate_records(app) -> list:
+    """O2: verify the schema forbids duplicates and the routes report them as a flash message."""
+    errors = []
+    schema = " ".join((ROOT_DIR / "sql" / "schema.sql").read_text(encoding="utf-8").split())
+    for table, name, columns in UNIQUE_CONSTRAINTS:
+        sql = f"CONSTRAINT {name} UNIQUE ({columns})"
+        create_table = schema.partition(f"CREATE TABLE IF NOT EXISTS {table} (")[2].partition(";")[0]
+        if sql not in create_table:
+            errors.append(f"CREATE TABLE {table} lacks {sql}.")
+        if f"ALTER TABLE {table} ADD {sql};" not in schema:
+            errors.append(f"sql/schema.sql does not add {name} to an existing {table} table.")
+    index_sql = (
+        "CREATE UNIQUE INDEX IF NOT EXISTS uq_customers_lower_email ON customers (LOWER(email));"
+    )
+    if index_sql not in schema:
+        errors.append("sql/schema.sql lacks the unique index on LOWER(email) of customers.")
+    if "LOWER(email) = LOWER(%(email)s)" not in customers.EMAIL_TAKEN_SQL:
+        errors.append("The customer email lookup is case-sensitive.")
+
+    users = FakeUsersTable()
+    client = app.test_client()
+    open_session(client, users.add("duplicate_admin", "admin"))
+    duplicate = psycopg2.errors.UniqueViolation("duplicate key")
+
+    def expect(module, url, form, status, text, case, **patches):
+        """Post the form and check that exactly one error containing text is flashed."""
+        flash = Mock()
+        with patch.multiple(module, flash=flash, **patches):
+            try:
+                got = client.post(url, data=form).status_code
+            except psycopg2.errors.UniqueViolation:
+                errors.append(f"{case}: the UniqueViolation was not handled.")
+                return
+        flashed = [call.args for call in flash.call_args_list]
+        if got != status or len(flashed) != 1 or flashed[0][1] != "danger" or text not in flashed[0][0]:
+            errors.append(f"{case}: expected {status} and {text!r}, got {got} and {flashed}.")
+
+    review = {
+        "product_id": "7", "customer_id": "1", "rating": "5",
+        "review_title": "Again", "review_text": "Second review",
+    }
+    customer = {
+        "first_name": "A", "last_name": "B", "email": "Alice@Example.com", "country": "Nowhere",
+    }
+    with users.patched():
+        for url in ("/reviews/new", "/reviews/1/edit"):
+            expect(
+                reviews, url, review, 400, "already reviewed this product", f"Duplicate review, {url}",
+                fetch_one=Mock(return_value={"id": 1}),
+                get_review=Mock(return_value={"review_id": 1}),
+                list_product_options=Mock(return_value=[]),
+                list_customer_options=Mock(return_value=[]),
+                execute_query=Mock(side_effect=duplicate),
+            )
+
+        stock_db = FakeStockDb()
+        stock_db.duplicate = True
+        expect(
+            order_items, "/order_items/order/1/add",
+            {"product_id": "7", "quantity": "3", "unit_price": "2.50"},
+            302, "already on the order", "Duplicate order item", transaction=stock_db.transaction,
+        )
+        if stock_db.stock != 100:
+            errors.append(f"A duplicate order item changed the stock to {stock_db.stock}.")
+
+        for url in ("/customers/new", "/customers/1/edit"):
+            # Found by the lookup, or inserted concurrently and stopped by the unique index.
+            for taken in ({"taken": 1}, None):
+                execute = Mock(side_effect=duplicate)
+                expect(
+                    customers, url, customer, 200, "already uses this email address",
+                    f"Duplicate email, {url}, lookup {taken}",
+                    fetch_one=Mock(return_value=taken),
+                    get_customer=Mock(return_value={"customer_id": 1}),
+                    execute_query=execute,
+                )
+                if execute.called == bool(taken):
+                    errors.append(f"{url}: unexpected write behaviour with lookup {taken}.")
+
+    return errors
+
+
+def check_live_unique_constraints() -> list:
+    """O2: write duplicates with direct SQL in a transaction that is rolled back."""
+    names = {name for _, name, _ in UNIQUE_CONSTRAINTS} | {"uq_customers_lower_email"}
+    installed = {
+        row["name"]
+        for row in db.fetch_all(
+            "SELECT indexrelid::regclass::text AS name FROM pg_index "
+            "WHERE indisunique AND indisvalid"
+        )
+    }
+    if names - installed:
+        return [
+            f"Live unique constraints {sorted(names - installed)} are missing, "
+            "re-apply sql/schema.sql (O2)."
+        ]
+
+    class Rollback(Exception):
+        """Ends the transaction without saving anything."""
+
+    errors = []
+    tag = secrets.token_hex(8)
+    insert_customer = (
+        "INSERT INTO customers (first_name, last_name, email, country) "
+        "VALUES ('Check', 'Test', %s, 'Nowhere') RETURNING customer_id AS id"
+    )
+    insert_product = (
+        "INSERT INTO products (category_id, supplier_id, stock_code, product_name, unit_price) "
+        "VALUES (%s, %s, %s, 'Check', 1) RETURNING product_id AS id"
+    )
+    insert_item = (
+        "INSERT INTO order_items (order_id, product_id, quantity, unit_price, line_total) "
+        "VALUES (%s, %s, 1, 1, 1) RETURNING item_id AS id"
+    )
+    insert_review = (
+        "INSERT INTO reviews (product_id, customer_id, rating, review_title, review_text) "
+        "VALUES (%s, %s, 5, 'Check', 'Check') RETURNING review_id AS id"
+    )
+
+    try:
+        with db.transaction() as cur:
+
+            def insert(query, *params):
+                cur.execute(query, params)
+                return cur.fetchone()["id"]
+
+            def expect_duplicate(name, query, *params):
+                cur.execute("SAVEPOINT o2")
+                got = None
+                try:
+                    cur.execute(query, params)
+                except psycopg2.errors.UniqueViolation as exc:
+                    got = exc.diag.constraint_name
+                cur.execute("ROLLBACK TO SAVEPOINT o2")
+                if got != name:
+                    errors.append(f"Duplicate row: expected {name}, got {got}.")
+
+            customer_id = insert(insert_customer, f"{tag}@example.com")
+            other_customer_id = insert(insert_customer, f"other.{tag}@example.com")
+            category_id = insert(
+                "INSERT INTO categories (category_name, department) "
+                "VALUES (%s, 'Check') RETURNING category_id AS id",
+                tag,
+            )
+            supplier_id = insert(
+                "INSERT INTO suppliers (company_name, contact_name, contact_email, country) "
+                "VALUES (%s, 'Check', %s, 'Nowhere') RETURNING supplier_id AS id",
+                tag, f"{tag}@example.com",
+            )
+            product_id = insert(insert_product, category_id, supplier_id, tag)
+            other_product_id = insert(insert_product, category_id, supplier_id, f"{tag}-2")
+            order_id = insert(
+                "INSERT INTO orders (customer_id, invoice_no, payment_method, shipping_address) "
+                "VALUES (%s, %s, 'PayPal', 'Nowhere') RETURNING order_id AS id",
+                customer_id, tag,
+            )
+
+            # Rows sharing only one of the two columns must stay possible.
+            insert(insert_item, order_id, product_id)
+            insert(insert_item, order_id, other_product_id)
+            insert(insert_review, product_id, customer_id)
+            insert(insert_review, product_id, other_customer_id)
+            insert(insert_review, other_product_id, customer_id)
+
+            expect_duplicate("uq_order_items_order_product", insert_item, order_id, product_id)
+            expect_duplicate("uq_reviews_product_customer", insert_review, product_id, customer_id)
+            expect_duplicate("uq_customers_lower_email", insert_customer, f"{tag}@EXAMPLE.com")
+            raise Rollback
+    except Rollback:
+        pass
+
+    return errors
+
+
 def check_live_db_endpoints(app) -> tuple:
     """Optionally test live GET endpoints if PostgreSQL is reachable."""
     try:
@@ -1676,6 +1860,10 @@ def check_live_db_endpoints(app) -> tuple:
         errors.extend(check_live_constraints())
     except psycopg2.Error as exc:
         errors.append(f"Live CHECK constraint check failed (O1): {exc}")
+    try:
+        errors.extend(check_live_unique_constraints())
+    except psycopg2.Error as exc:
+        errors.append(f"Live unique constraint check failed (O2): {exc}")
 
     client = app.test_client()
     # Without a session every endpoint redirects to /login, which would pass as a 200.
@@ -1706,87 +1894,92 @@ def main() -> int:
 
     all_errors = []
 
-    print("[1/17]Checking blueprint and CRUD route registration...")
+    print("[1/18]Checking blueprint and CRUD route registration...")
     bp_errors = check_blueprints_and_routes(app)
     all_errors.extend(bp_errors)
     print("  PASS" if not bp_errors else f"  FAIL ({len(bp_errors)} issue(s))")
 
-    print("[2/17]Checking /health, /login, and /logout session flow...")
+    print("[2/18]Checking /health, /login, and /logout session flow...")
     auth_errors = check_auth_and_health(app)
     all_errors.extend(auth_errors)
     print("  PASS" if not auth_errors else f"  FAIL ({len(auth_errors)} issue(s))")
 
-    print("[3/17]Running static SQL injection safety checks...")
+    print("[3/18]Running static SQL injection safety checks...")
     sql_errors = check_sql_safety()
     all_errors.extend(sql_errors)
     print("  PASS" if not sql_errors else f"  FAIL ({len(sql_errors)} issue(s))")
 
-    print("[4/17]Checking that FLASK_SECRET_KEY is mandatory...")
+    print("[4/18]Checking that FLASK_SECRET_KEY is mandatory...")
     key_errors = check_secret_key_required()
     all_errors.extend(key_errors)
     print("  PASS" if not key_errors else f"  FAIL ({len(key_errors)} issue(s))")
 
-    print("[5/17]Checking first-admin bootstrap and absence of default credentials...")
+    print("[5/18]Checking first-admin bootstrap and absence of default credentials...")
     bootstrap_errors = check_admin_bootstrap(app)
     all_errors.extend(bootstrap_errors)
     print("  PASS" if not bootstrap_errors else f"  FAIL ({len(bootstrap_errors)} issue(s))")
 
-    print("[6/17] Checking login on read pages and role limits on exports...")
+    print("[6/18] Checking login on read pages and role limits on exports...")
     access_errors = check_read_access(app)
     all_errors.extend(access_errors)
     print("  PASS" if not access_errors else f"  FAIL ({len(access_errors)} issue(s))")
 
-    print("[7/17] Checking reserved and duplicate usernames on registration...")
+    print("[7/18] Checking reserved and duplicate usernames on registration...")
     register_errors = check_registration(app)
     all_errors.extend(register_errors)
     print("  PASS" if not register_errors else f"  FAIL ({len(register_errors)} issue(s))")
 
-    print("[8/17] Checking that open sessions follow role, deletion and password changes...")
+    print("[8/18] Checking that open sessions follow role, deletion and password changes...")
     session_errors = check_session_revocation(app)
     all_errors.extend(session_errors)
     print("  PASS" if not session_errors else f"  FAIL ({len(session_errors)} issue(s))")
 
-    print("[9/17] Checking that debug mode is off by default...")
+    print("[9/18] Checking that debug mode is off by default...")
     debug_errors = check_debug_default()
     all_errors.extend(debug_errors)
     print("  PASS" if not debug_errors else f"  FAIL ({len(debug_errors)} issue(s))")
 
-    print("[10/17] Checking the custom 404 and 500 pages...")
+    print("[10/18] Checking the custom 404 and 500 pages...")
     page_errors = check_error_pages()
     all_errors.extend(page_errors)
     print("  PASS" if not page_errors else f"  FAIL ({len(page_errors)} issue(s))")
 
-    print("[11/17] Checking that line item changes keep the stock consistent...")
+    print("[11/18] Checking that line item changes keep the stock consistent...")
     stock_errors = check_order_item_stock(app)
     all_errors.extend(stock_errors)
     print("  PASS" if not stock_errors else f"  FAIL ({len(stock_errors)} issue(s))")
 
-    print("[12/17] Checking that cancelled and deleted orders return their stock...")
+    print("[12/18] Checking that cancelled and deleted orders return their stock...")
     restore_errors = check_order_stock_restore(app)
     all_errors.extend(restore_errors)
     print("  PASS" if not restore_errors else f"  FAIL ({len(restore_errors)} issue(s))")
 
-    print("[13/17] Checking that payments stay consistent with their orders (Y8)...")
+    print("[13/18] Checking that payments stay consistent with their orders (Y8)...")
     payment_errors = check_payment_consistency(app)
     all_errors.extend(payment_errors)
     print("  PASS" if not payment_errors else f"  FAIL ({len(payment_errors)} issue(s))")
 
-    print("[14/17] Checking that requests wait for a free database connection (Y9)...")
+    print("[14/18] Checking that requests wait for a free database connection (Y9)...")
     pool_errors = check_connection_pool()
     all_errors.extend(pool_errors)
     print("  PASS" if not pool_errors else f"  FAIL ({len(pool_errors)} issue(s))")
 
-    print("[15/17] Checking that database triggers write the audit log (Y10)...")
+    print("[15/18] Checking that database triggers write the audit log (Y10)...")
     audit_errors = check_audit_log(app)
     all_errors.extend(audit_errors)
     print("  PASS" if not audit_errors else f"  FAIL ({len(audit_errors)} issue(s))")
 
-    print("[16/17] Checking that the schema rejects invalid data (O1)...")
+    print("[16/18] Checking that the schema rejects invalid data (O1)...")
     check_errors = check_schema_constraints()
     all_errors.extend(check_errors)
     print("  PASS" if not check_errors else f"  FAIL ({len(check_errors)} issue(s))")
 
-    print("[17/17] Checking live database endpoints (if PostgreSQL is running)...")
+    print("[17/18] Checking that duplicate records are rejected with a message (O2)...")
+    duplicate_errors = check_duplicate_records(app)
+    all_errors.extend(duplicate_errors)
+    print("  PASS" if not duplicate_errors else f"  FAIL ({len(duplicate_errors)} issue(s))")
+
+    print("[18/18] Checking live database endpoints (if PostgreSQL is running)...")
     live_errors, live_msg = check_live_db_endpoints(app)
     all_errors.extend(live_errors)
     print(f"  {live_msg}")

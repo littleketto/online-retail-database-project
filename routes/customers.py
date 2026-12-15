@@ -10,6 +10,7 @@ from db import execute_query, fetch_all, fetch_one
 customers_bp = Blueprint("customers", __name__, url_prefix="/customers")
 
 CUSTOMERS_PER_PAGE = 20
+DUPLICATE_EMAIL_MESSAGE = "Another customer already uses this email address."
 
 
 # ---------------------------------------------------------------------------
@@ -190,7 +191,7 @@ def validate_customer_form(form, exclude_id=None):
         if not EMAIL_PATTERN.match(data["email"]):
             form_errors["email"] = "Enter a valid email address."
         elif fetch_one(EMAIL_TAKEN_SQL, {"email": data["email"], "exclude_id": exclude_id or 0}):
-            form_errors["email"] = "Another customer already uses this email address."
+            form_errors["email"] = DUPLICATE_EMAIL_MESSAGE
 
     if data["phone"] and "phone" not in form_errors and not PHONE_PATTERN.match(data["phone"]):
         form_errors["phone"] = "Phone may only contain digits, spaces, +, - and parentheses."
@@ -236,11 +237,14 @@ def create_customer():
             try:
                 created = execute_query(INSERT_CUSTOMER_SQL, form_data, returning=True)
             except errors.UniqueViolation:
-                form_errors["email"] = "Another customer already uses this email address."
+                form_errors["email"] = DUPLICATE_EMAIL_MESSAGE
             else:
                 flash(f"Customer #{created['customer_id']} was created.", "success")
                 return redirect(url_for("customers.list_customers"))
-        flash("Please fix the highlighted fields.", "danger")
+        if form_errors.get("email") == DUPLICATE_EMAIL_MESSAGE:
+            flash(DUPLICATE_EMAIL_MESSAGE, "danger")
+        else:
+            flash("Please fix the highlighted fields.", "danger")
 
     return render_template("customers/form.html", customer=form_data, errors=form_errors)
 
@@ -260,11 +264,14 @@ def edit_customer(customer_id: int):
             try:
                 execute_query(UPDATE_CUSTOMER_SQL, form_data)
             except errors.UniqueViolation:
-                form_errors["email"] = "Another customer already uses this email address."
+                form_errors["email"] = DUPLICATE_EMAIL_MESSAGE
             else:
                 flash(f"Customer #{customer_id} was updated.", "success")
                 return redirect(url_for("customers.list_customers"))
-        flash("Please fix the highlighted fields.", "danger")
+        if form_errors.get("email") == DUPLICATE_EMAIL_MESSAGE:
+            flash(DUPLICATE_EMAIL_MESSAGE, "danger")
+        else:
+            flash("Please fix the highlighted fields.", "danger")
 
     return render_template(
         "customers/form.html", customer=form_data, errors=form_errors, customer_id=customer_id

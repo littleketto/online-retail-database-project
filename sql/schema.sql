@@ -97,7 +97,8 @@ CREATE TABLE IF NOT EXISTS order_items (
     line_total     NUMERIC(10, 2) NOT NULL,
     item_notes     TEXT,
     CONSTRAINT ck_order_items_discount_rate CHECK (discount_rate BETWEEN 0 AND 1),
-    CONSTRAINT ck_order_items_line_total CHECK (line_total >= 0)
+    CONSTRAINT ck_order_items_line_total CHECK (line_total >= 0),
+    CONSTRAINT uq_order_items_order_product UNIQUE (order_id, product_id)
 );
 
 -- Member 3: shipments
@@ -131,7 +132,8 @@ CREATE TABLE IF NOT EXISTS reviews (
     review_date   TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP,
     is_approved   BOOLEAN      NOT NULL DEFAULT TRUE,
     CONSTRAINT ck_reviews_review_title CHECK (length(trim(review_title)) > 0),
-    CONSTRAINT ck_reviews_review_text CHECK (length(trim(review_text)) > 0)
+    CONSTRAINT ck_reviews_review_text CHECK (length(trim(review_text)) > 0),
+    CONSTRAINT uq_reviews_product_customer UNIQUE (product_id, customer_id)
 );
 
 -- Member 5 (ulue23): payments
@@ -288,9 +290,34 @@ BEGIN
 END;
 $$;
 
+-- Upgrade tables created before these unique constraints existed; existing ones are skipped.
+-- Duplicate rows are not removed: the block fails and names them, so they can be merged by hand.
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint
+        WHERE conrelid = 'order_items'::regclass AND conname = 'uq_order_items_order_product'
+    ) THEN
+        ALTER TABLE order_items
+            ADD CONSTRAINT uq_order_items_order_product UNIQUE (order_id, product_id);
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint
+        WHERE conrelid = 'reviews'::regclass AND conname = 'uq_reviews_product_customer'
+    ) THEN
+        ALTER TABLE reviews
+            ADD CONSTRAINT uq_reviews_product_customer UNIQUE (product_id, customer_id);
+    END IF;
+END;
+$$;
+
 -- =========================================================
 -- Indexes for Foreign Keys & Common Query Patterns
 -- =========================================================
+
+-- The UNIQUE constraint on email is case-sensitive; this index also rejects A@x.com next to a@x.com.
+CREATE UNIQUE INDEX IF NOT EXISTS uq_customers_lower_email ON customers (LOWER(email));
 
 CREATE INDEX IF NOT EXISTS idx_orders_customer_id      ON orders (customer_id);
 CREATE INDEX IF NOT EXISTS idx_orders_order_status     ON orders (order_status);

@@ -427,6 +427,12 @@ def add_order_item(order_id: int):
         flash(str(exc), "danger")
     except errors.ForeignKeyViolation:
         flash("Selected product or order no longer exists.", "danger")
+    except errors.UniqueViolation:
+        # The rollback has also undone the stock decrement.
+        flash(
+            "This product is already on the order. Edit the quantity of its line item instead.",
+            "danger",
+        )
     return redirect(url_for("order_items.order_detail_items", order_id=order_id))
 
 
