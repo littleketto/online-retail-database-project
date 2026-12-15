@@ -110,6 +110,8 @@ UPDATE_ORDER_ITEM_SQL = (
 
 DELETE_ORDER_ITEM_SQL = "DELETE FROM order_items WHERE item_id = %s"
 
+GET_ORDER_TOTAL_SQL = "SELECT total_amount FROM orders WHERE order_id = %s"
+
 RECALCULATE_ORDER_TOTAL_SQL = (
     "UPDATE orders "
     "SET total_amount = COALESCE("
@@ -338,10 +340,15 @@ def add_order_item(order_id: int):
     data["order_id"] = order_id
     try:
         with transaction() as cur:
+            # trg_order_items_sync_total automatically recalculates orders.total_amount
             cur.execute(INSERT_ORDER_ITEM_SQL, data)
             created = cur.fetchone()
-            cur.execute(RECALCULATE_ORDER_TOTAL_SQL, (order_id, order_id))
-        flash(f"Line item #{created['item_id']} added and order total updated.", "success")
+            cur.execute(GET_ORDER_TOTAL_SQL, (order_id,))
+            new_total = cur.fetchone()["total_amount"]
+        flash(
+            f"Line item #{created['item_id']} added (order total auto-synced to £{new_total:,.2f}).",
+            "success",
+        )
     except errors.ForeignKeyViolation:
         flash("Selected product or order no longer exists.", "danger")
     return redirect(url_for("order_items.order_detail_items", order_id=order_id))
@@ -349,7 +356,7 @@ def add_order_item(order_id: int):
 
 @order_items_bp.route("/<int:item_id>/edit", methods=["GET", "POST"])
 def edit_order_item(item_id: int):
-    """Update a line item's quantity, price, discount, or notes and recalculate order total."""
+    """Update a line item's quantity, price, discount, or notes; DB trigger syncs order total."""
     item = get_order_item(item_id)
     if item is None:
         abort(404)
@@ -360,10 +367,13 @@ def edit_order_item(item_id: int):
             data["item_id"] = item_id
             order_id = item["order_id"]
             with transaction() as cur:
+                # trg_order_items_sync_total automatically recalculates orders.total_amount
                 cur.execute(UPDATE_ORDER_ITEM_SQL, data)
-                cur.execute(RECALCULATE_ORDER_TOTAL_SQL, (order_id, order_id))
+                cur.execute(GET_ORDER_TOTAL_SQL, (order_id,))
+                new_total = cur.fetchone()["total_amount"]
             flash(
-                f"Line item #{item_id} updated (new line total: £{data['line_total']:.2f}) and order total recalculated.",
+                f"Line item #{item_id} updated (line total: £{data['line_total']:,.2f}, "
+                f"order total auto-synced to £{new_total:,.2f}).",
                 "success",
             )
             return redirect(url_for("order_items.order_detail_items", order_id=order_id))
@@ -384,7 +394,7 @@ def edit_order_item(item_id: int):
 
 @order_items_bp.route("/<int:item_id>/delete", methods=["POST"])
 def delete_order_item(item_id: int):
-    """Remove a line item from an order and recalculate the order total atomically."""
+    """Remove a line item from an order; DB trigger recalculates orders.total_amount."""
     item = get_order_item(item_id)
     if item is None:
         flash(f"Line item #{item_id} does not exist.", "warning")
@@ -392,11 +402,14 @@ def delete_order_item(item_id: int):
 
     order_id = item["order_id"]
     with transaction() as cur:
+        # trg_order_items_sync_total automatically recalculates orders.total_amount
         cur.execute(DELETE_ORDER_ITEM_SQL, (item_id,))
-        cur.execute(RECALCULATE_ORDER_TOTAL_SQL, (order_id, order_id))
+        cur.execute(GET_ORDER_TOTAL_SQL, (order_id,))
+        new_total = cur.fetchone()["total_amount"]
 
     flash(
-        f"Removed '{item['product_name']}' (item #{item_id}) and recalculated order total.",
+        f"Removed '{item['product_name']}' (item #{item_id}); "
+        f"order total auto-synced to £{new_total:,.2f}.",
         "success",
     )
     return redirect(url_for("order_items.order_detail_items", order_id=order_id))
