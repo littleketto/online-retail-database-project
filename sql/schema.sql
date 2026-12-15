@@ -2,6 +2,9 @@
 -- Online Retail II - Master DDL (PostgreSQL 16)
 -- =========================================================
 
+-- The named ck_* constraints below are repeated in the upgrade block after the users table,
+-- which adds them to existing databases. Change both places together.
+
 -- Member 1: customers & orders
 
 CREATE TABLE IF NOT EXISTS customers (
@@ -12,7 +15,11 @@ CREATE TABLE IF NOT EXISTS customers (
     phone              VARCHAR(30),
     city               VARCHAR(60),
     country            VARCHAR(60)  NOT NULL,
-    registration_date  TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP
+    registration_date  TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT ck_customers_first_name CHECK (length(trim(first_name)) > 0),
+    CONSTRAINT ck_customers_last_name CHECK (length(trim(last_name)) > 0),
+    CONSTRAINT ck_customers_email CHECK (email ~ '^[^@\s]+@[^@\s]+\.[^@\s]+$'),
+    CONSTRAINT ck_customers_country CHECK (length(trim(country)) > 0)
 );
 
 CREATE TABLE IF NOT EXISTS orders (
@@ -26,6 +33,9 @@ CREATE TABLE IF NOT EXISTS orders (
                       CHECK (payment_method IN ('Credit Card', 'Bank Transfer', 'PayPal')),
     shipping_address  TEXT           NOT NULL,
     total_amount      NUMERIC(10, 2) NOT NULL DEFAULT 0.00,
+    CONSTRAINT ck_orders_invoice_no CHECK (length(trim(invoice_no)) > 0),
+    CONSTRAINT ck_orders_shipping_address CHECK (length(trim(shipping_address)) > 0),
+    CONSTRAINT ck_orders_total_amount CHECK (total_amount >= 0),
     -- Target of the composite foreign key on payments
     CONSTRAINT uq_orders_order_customer UNIQUE (order_id, customer_id)
 );
@@ -39,7 +49,11 @@ CREATE TABLE IF NOT EXISTS suppliers (
     contact_email   VARCHAR(120) NOT NULL UNIQUE,
     contact_phone   VARCHAR(30),
     country         VARCHAR(60)  NOT NULL,
-    lead_time_days  INTEGER      NOT NULL DEFAULT 7 CHECK (lead_time_days >= 0)
+    lead_time_days  INTEGER      NOT NULL DEFAULT 7 CHECK (lead_time_days >= 0),
+    CONSTRAINT ck_suppliers_company_name CHECK (length(trim(company_name)) > 0),
+    CONSTRAINT ck_suppliers_contact_name CHECK (length(trim(contact_name)) > 0),
+    CONSTRAINT ck_suppliers_contact_email CHECK (contact_email ~ '^[^@\s]+@[^@\s]+\.[^@\s]+$'),
+    CONSTRAINT ck_suppliers_country CHECK (length(trim(country)) > 0)
 );
 
 -- Member 2: categories & products
@@ -51,7 +65,10 @@ CREATE TABLE IF NOT EXISTS categories (
     department     VARCHAR(50)  NOT NULL,
     tax_rate       NUMERIC(4, 2) NOT NULL DEFAULT 0.18,
     display_order  INTEGER      NOT NULL DEFAULT 0,
-    is_active      BOOLEAN      NOT NULL DEFAULT TRUE
+    is_active      BOOLEAN      NOT NULL DEFAULT TRUE,
+    CONSTRAINT ck_categories_category_name CHECK (length(trim(category_name)) > 0),
+    CONSTRAINT ck_categories_department CHECK (length(trim(department)) > 0),
+    CONSTRAINT ck_categories_tax_rate CHECK (tax_rate BETWEEN 0 AND 1)
 );
 
 CREATE TABLE IF NOT EXISTS products (
@@ -63,7 +80,9 @@ CREATE TABLE IF NOT EXISTS products (
     description     TEXT,
     unit_price      NUMERIC(10, 2) NOT NULL CHECK (unit_price >= 0),
     stock_quantity  INTEGER        NOT NULL DEFAULT 0 CHECK (stock_quantity >= 0),
-    image_filename  VARCHAR(255)
+    image_filename  VARCHAR(255),
+    CONSTRAINT ck_products_stock_code CHECK (length(trim(stock_code)) > 0),
+    CONSTRAINT ck_products_product_name CHECK (length(trim(product_name)) > 0)
 );
 
 -- Member 4: order_items
@@ -76,7 +95,9 @@ CREATE TABLE IF NOT EXISTS order_items (
     unit_price     NUMERIC(10, 2) NOT NULL CHECK (unit_price >= 0),
     discount_rate  NUMERIC(4, 2)  NOT NULL DEFAULT 0.00,
     line_total     NUMERIC(10, 2) NOT NULL,
-    item_notes     TEXT
+    item_notes     TEXT,
+    CONSTRAINT ck_order_items_discount_rate CHECK (discount_rate BETWEEN 0 AND 1),
+    CONSTRAINT ck_order_items_line_total CHECK (line_total >= 0)
 );
 
 -- Member 3: shipments
@@ -91,7 +112,11 @@ CREATE TABLE IF NOT EXISTS shipments (
     estimated_delivery  DATE,
     shipping_cost       NUMERIC(8, 2) NOT NULL DEFAULT 0.00 CHECK (shipping_cost >= 0),
     shipment_status     VARCHAR(30)   NOT NULL DEFAULT 'Preparing'
-                        CHECK (shipment_status IN ('Preparing', 'In Transit', 'Delivered', 'Returned'))
+                        CHECK (shipment_status IN ('Preparing', 'In Transit', 'Delivered', 'Returned')),
+    CONSTRAINT ck_shipments_tracking_number CHECK (length(trim(tracking_number)) > 0),
+    CONSTRAINT ck_shipments_estimated_delivery CHECK (
+        estimated_delivery IS NULL OR shipping_date IS NULL OR estimated_delivery >= shipping_date
+    )
 );
 
 -- Member 4: reviews
@@ -104,7 +129,9 @@ CREATE TABLE IF NOT EXISTS reviews (
     review_title  VARCHAR(100) NOT NULL,
     review_text   TEXT         NOT NULL,
     review_date   TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    is_approved   BOOLEAN      NOT NULL DEFAULT TRUE
+    is_approved   BOOLEAN      NOT NULL DEFAULT TRUE,
+    CONSTRAINT ck_reviews_review_title CHECK (length(trim(review_title)) > 0),
+    CONSTRAINT ck_reviews_review_text CHECK (length(trim(review_text)) > 0)
 );
 
 -- Member 5 (ulue23): payments
@@ -121,6 +148,7 @@ CREATE TABLE IF NOT EXISTS payments (
     payment_status  VARCHAR(20)    NOT NULL DEFAULT 'Completed'
                     CHECK (payment_status IN ('Pending', 'Completed', 'Failed', 'Refunded')),
     notes           TEXT,
+    CONSTRAINT ck_payments_transaction_ref CHECK (length(trim(transaction_ref)) > 0),
     -- A payment belongs to the customer of its order, and an order with payments cannot be deleted
     CONSTRAINT fk_payments_order_customer FOREIGN KEY (order_id, customer_id)
         REFERENCES orders (order_id, customer_id) ON DELETE RESTRICT
@@ -202,11 +230,63 @@ CREATE TABLE IF NOT EXISTS users (
     role           VARCHAR(20)  NOT NULL DEFAULT 'staff'
                    CHECK (role IN ('admin', 'staff', 'viewer')),
     created_at     TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    session_version INTEGER     NOT NULL DEFAULT 1
+    session_version INTEGER     NOT NULL DEFAULT 1,
+    CONSTRAINT ck_users_username CHECK (length(trim(username)) > 0),
+    CONSTRAINT ck_users_email CHECK (email ~ '^[^@\s]+@[^@\s]+\.[^@\s]+$')
 );
 
 -- Upgrade tables created before session_version existed. Incrementing it ends a user's open sessions.
 ALTER TABLE users ADD COLUMN IF NOT EXISTS session_version INTEGER NOT NULL DEFAULT 1;
+
+-- Upgrade tables created before the ck_* constraints existed; existing constraints are skipped.
+-- Rows that break a rule are not changed: the block fails, names the constraint and adds nothing,
+-- so that the data can be corrected by hand first.
+DO $$
+DECLARE
+    v_check RECORD;
+BEGIN
+    FOR v_check IN
+        SELECT * FROM (VALUES
+            ('customers', 'ck_customers_first_name', 'length(trim(first_name)) > 0'),
+            ('customers', 'ck_customers_last_name', 'length(trim(last_name)) > 0'),
+            ('customers', 'ck_customers_email', $ck$email ~ '^[^@\s]+@[^@\s]+\.[^@\s]+$'$ck$),
+            ('customers', 'ck_customers_country', 'length(trim(country)) > 0'),
+            ('orders', 'ck_orders_invoice_no', 'length(trim(invoice_no)) > 0'),
+            ('orders', 'ck_orders_shipping_address', 'length(trim(shipping_address)) > 0'),
+            ('orders', 'ck_orders_total_amount', 'total_amount >= 0'),
+            ('suppliers', 'ck_suppliers_company_name', 'length(trim(company_name)) > 0'),
+            ('suppliers', 'ck_suppliers_contact_name', 'length(trim(contact_name)) > 0'),
+            ('suppliers', 'ck_suppliers_contact_email', $ck$contact_email ~ '^[^@\s]+@[^@\s]+\.[^@\s]+$'$ck$),
+            ('suppliers', 'ck_suppliers_country', 'length(trim(country)) > 0'),
+            ('categories', 'ck_categories_category_name', 'length(trim(category_name)) > 0'),
+            ('categories', 'ck_categories_department', 'length(trim(department)) > 0'),
+            ('categories', 'ck_categories_tax_rate', 'tax_rate BETWEEN 0 AND 1'),
+            ('products', 'ck_products_stock_code', 'length(trim(stock_code)) > 0'),
+            ('products', 'ck_products_product_name', 'length(trim(product_name)) > 0'),
+            ('order_items', 'ck_order_items_discount_rate', 'discount_rate BETWEEN 0 AND 1'),
+            ('order_items', 'ck_order_items_line_total', 'line_total >= 0'),
+            ('shipments', 'ck_shipments_tracking_number', 'length(trim(tracking_number)) > 0'),
+            ('shipments', 'ck_shipments_estimated_delivery',
+             'estimated_delivery IS NULL OR shipping_date IS NULL OR estimated_delivery >= shipping_date'),
+            ('reviews', 'ck_reviews_review_title', 'length(trim(review_title)) > 0'),
+            ('reviews', 'ck_reviews_review_text', 'length(trim(review_text)) > 0'),
+            ('payments', 'ck_payments_transaction_ref', 'length(trim(transaction_ref)) > 0'),
+            ('users', 'ck_users_username', 'length(trim(username)) > 0'),
+            ('users', 'ck_users_email', $ck$email ~ '^[^@\s]+@[^@\s]+\.[^@\s]+$'$ck$)
+        ) AS checks (table_name, constraint_name, expression)
+    LOOP
+        IF NOT EXISTS (
+            SELECT 1 FROM pg_constraint
+            WHERE conrelid = v_check.table_name::regclass AND conname = v_check.constraint_name
+        ) THEN
+            EXECUTE format(
+                'ALTER TABLE %I ADD CONSTRAINT %I CHECK (%s)',
+                v_check.table_name, v_check.constraint_name, v_check.expression
+            );
+        END IF;
+    END LOOP;
+END;
+$$;
 
 -- =========================================================
 -- Indexes for Foreign Keys & Common Query Patterns

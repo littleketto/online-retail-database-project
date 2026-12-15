@@ -70,6 +70,42 @@ AUDITED_TABLES = {
     "product_images": "image_id",
 }
 
+# CHECK constraints of sql/schema.sql (O1): (table, column) -> expression.
+# Each one is named ck_<table>_<column>.
+CHECK_CONSTRAINTS = {
+    ("categories", "tax_rate"): "tax_rate BETWEEN 0 AND 1",
+    ("order_items", "discount_rate"): "discount_rate BETWEEN 0 AND 1",
+    ("order_items", "line_total"): "line_total >= 0",
+    ("orders", "total_amount"): "total_amount >= 0",
+    ("shipments", "estimated_delivery"): (
+        "estimated_delivery IS NULL OR shipping_date IS NULL "
+        "OR estimated_delivery >= shipping_date"
+    ),
+    **{
+        (table, column): rf"{column} ~ '^[^@\s]+@[^@\s]+\.[^@\s]+$'"
+        for table, column in (
+            ("customers", "email"),
+            ("suppliers", "contact_email"),
+            ("users", "email"),
+        )
+    },
+    **{
+        (table, column): f"length(trim({column})) > 0"
+        for table, columns in {
+            "customers": ("first_name", "last_name", "country"),
+            "orders": ("invoice_no", "shipping_address"),
+            "suppliers": ("company_name", "contact_name", "country"),
+            "categories": ("category_name", "department"),
+            "products": ("stock_code", "product_name"),
+            "shipments": ("tracking_number",),
+            "reviews": ("review_title", "review_text"),
+            "payments": ("transaction_ref",),
+            "users": ("username",),
+        }.items()
+        for column in columns
+    },
+}
+
 EXTRA_BLUEPRINTS = ("auth", "audit", "export", "dashboard")
 
 SQL_KEYWORD_RE = re.compile(r"\b(SELECT|INSERT|UPDATE|DELETE)\b", re.IGNORECASE)
@@ -1485,6 +1521,134 @@ def check_live_audit_triggers(app) -> list:
     return errors
 
 
+def check_schema_constraints() -> list:
+    """O1: verify new and existing databases get the same CHECK constraints."""
+    errors = []
+    schema = " ".join((ROOT_DIR / "sql" / "schema.sql").read_text(encoding="utf-8").split())
+    schema = schema.replace("( ", "(").replace(" )", ")")
+    for (table, column), expression in CHECK_CONSTRAINTS.items():
+        name = f"ck_{table}_{column}"
+        create_table = schema.partition(f"CREATE TABLE IF NOT EXISTS {table} (")[2].partition(";")[0]
+        if f"CONSTRAINT {name} CHECK ({expression})" not in create_table:
+            errors.append(f"CREATE TABLE {table} lacks {name} CHECK ({expression}).")
+        literal = f"$ck${expression}$ck$" if "'" in expression else f"'{expression}'"
+        if f"('{table}', '{name}', {literal})" not in schema:
+            errors.append(f"The upgrade block does not add {name} CHECK ({expression}).")
+
+    # A constraint missing from CHECK_CONSTRAINTS would not be tested at all.
+    known = {f"ck_{table}_{column}" for table, column in CHECK_CONSTRAINTS}
+    unknown = set(re.findall(r"\bck_[a-z_]+[a-z]\b", schema)) - known
+    if unknown:
+        errors.append(f"Untested CHECK constraints in sql/schema.sql: {sorted(unknown)}")
+    return errors
+
+
+def check_live_constraints() -> list:
+    """O1: write invalid values with direct SQL in a transaction that is rolled back."""
+    names = {f"ck_{table}_{column}" for table, column in CHECK_CONSTRAINTS}
+    installed = {
+        row["conname"]
+        for row in db.fetch_all(
+            "SELECT conname FROM pg_constraint WHERE contype = 'c' AND convalidated"
+        )
+    }
+    if names - installed:
+        return [
+            f"Live CHECK constraints {sorted(names - installed)} are missing, "
+            "re-apply sql/schema.sql (O1)."
+        ]
+
+    class Rollback(Exception):
+        """Ends the transaction without saving anything."""
+
+    errors = []
+    tag = secrets.token_hex(8)
+    email = f"{tag}@example.com"
+
+    # Everything not listed here is a text column that must not be blank.
+    bad_emails = ("x", "", "a@b", "a b@example.com", "a@@example.com", "@example.com")
+    invalid = {
+        ("categories", "tax_rate"): (-5, "-0.01", "1.01"),
+        ("order_items", "discount_rate"): ("9.99", "-0.01", "1.01"),
+        ("order_items", "line_total"): ("-0.01",),
+        ("orders", "total_amount"): ("-0.01",),
+        ("shipments", "estimated_delivery"): ("2026-01-09",),
+        ("customers", "email"): bad_emails,
+        ("suppliers", "contact_email"): bad_emails,
+        ("users", "email"): bad_emails,
+    }
+    valid = {
+        ("categories", "tax_rate"): (0, 1),
+        ("order_items", "discount_rate"): (0, 1),
+        ("order_items", "line_total"): (0,),
+        ("orders", "total_amount"): (0,),
+        ("shipments", "estimated_delivery"): ("2026-01-10", "2026-01-11", None),
+        ("customers", "email"): (f"o'neil.{tag}+shop@mail.example.co.uk",),
+    }
+
+    try:
+        with db.transaction() as cur:
+            ids = {}
+
+            def insert(table, **values):
+                """Insert a valid row and remember its key in ids."""
+                key = AUDITED_TABLES[table]
+                cur.execute(
+                    f"INSERT INTO {table} ({', '.join(values)}) "
+                    f"VALUES ({', '.join(['%s'] * len(values))}) RETURNING {key} AS id",
+                    tuple(values.values()),
+                )
+                ids[table] = cur.fetchone()["id"]
+
+            def violated(table, column, value):
+                """Set the column and undo it; return the violated constraint, or None."""
+                cur.execute("SAVEPOINT o1")
+                try:
+                    cur.execute(
+                        f"UPDATE {table} SET {column} = %s WHERE {AUDITED_TABLES[table]} = %s",
+                        (value, ids[table]),
+                    )
+                    return None
+                except psycopg2.errors.CheckViolation as exc:
+                    return exc.diag.constraint_name
+                finally:
+                    cur.execute("ROLLBACK TO SAVEPOINT o1")
+
+            insert("customers", first_name="Check", last_name="Test", email=email, country="Nowhere")
+            insert("suppliers", company_name=tag, contact_name="Check", contact_email=email,
+                   country="Nowhere")
+            insert("categories", category_name=tag, department="Check")
+            insert("products", category_id=ids["categories"], supplier_id=ids["suppliers"],
+                   stock_code=tag, product_name="Check", unit_price=1)
+            insert("orders", customer_id=ids["customers"], invoice_no=tag,
+                   payment_method="PayPal", shipping_address="Nowhere")
+            insert("order_items", order_id=ids["orders"], product_id=ids["products"],
+                   quantity=1, unit_price=1, line_total=1)
+            insert("shipments", order_id=ids["orders"], carrier_name="DHL", tracking_number=tag,
+                   shipping_date="2026-01-10")
+            insert("reviews", product_id=ids["products"], customer_id=ids["customers"],
+                   rating=5, review_title="Check", review_text="Check")
+            insert("payments", order_id=ids["orders"], customer_id=ids["customers"],
+                   transaction_ref=tag, amount=1)
+            insert("users", username=tag, email=email, password_hash="x")
+
+            for table, column in CHECK_CONSTRAINTS:
+                name = f"ck_{table}_{column}"
+                for value in invalid.get((table, column), ("", "   ")):
+                    got = violated(table, column, value)
+                    if got != name:
+                        errors.append(f"{table}.{column} = {value!r}: expected {name}, got {got}.")
+                for value in valid.get((table, column), ()):
+                    got = violated(table, column, value)
+                    if got is not None:
+                        errors.append(f"{table}.{column} = {value!r} was rejected by {got}.")
+            raise Rollback
+    except Rollback:
+        pass
+
+    return errors
+
+
 def check_live_db_endpoints(app) -> tuple:
     """Optionally test live GET endpoints if PostgreSQL is reachable."""
     try:
@@ -1508,6 +1672,10 @@ def check_live_db_endpoints(app) -> tuple:
         errors.extend(check_live_audit_triggers(app))
     except psycopg2.Error as exc:
         errors.append(f"Live audit trigger check failed (Y10): {exc}")
+    try:
+        errors.extend(check_live_constraints())
+    except psycopg2.Error as exc:
+        errors.append(f"Live CHECK constraint check failed (O1): {exc}")
 
     client = app.test_client()
     # Without a session every endpoint redirects to /login, which would pass as a 200.
@@ -1538,82 +1706,87 @@ def main() -> int:
 
     all_errors = []
 
-    print("[1/16]Checking blueprint and CRUD route registration...")
+    print("[1/17]Checking blueprint and CRUD route registration...")
     bp_errors = check_blueprints_and_routes(app)
     all_errors.extend(bp_errors)
     print("  PASS" if not bp_errors else f"  FAIL ({len(bp_errors)} issue(s))")
 
-    print("[2/16]Checking /health, /login, and /logout session flow...")
+    print("[2/17]Checking /health, /login, and /logout session flow...")
     auth_errors = check_auth_and_health(app)
     all_errors.extend(auth_errors)
     print("  PASS" if not auth_errors else f"  FAIL ({len(auth_errors)} issue(s))")
 
-    print("[3/16]Running static SQL injection safety checks...")
+    print("[3/17]Running static SQL injection safety checks...")
     sql_errors = check_sql_safety()
     all_errors.extend(sql_errors)
     print("  PASS" if not sql_errors else f"  FAIL ({len(sql_errors)} issue(s))")
 
-    print("[4/16]Checking that FLASK_SECRET_KEY is mandatory...")
+    print("[4/17]Checking that FLASK_SECRET_KEY is mandatory...")
     key_errors = check_secret_key_required()
     all_errors.extend(key_errors)
     print("  PASS" if not key_errors else f"  FAIL ({len(key_errors)} issue(s))")
 
-    print("[5/16]Checking first-admin bootstrap and absence of default credentials...")
+    print("[5/17]Checking first-admin bootstrap and absence of default credentials...")
     bootstrap_errors = check_admin_bootstrap(app)
     all_errors.extend(bootstrap_errors)
     print("  PASS" if not bootstrap_errors else f"  FAIL ({len(bootstrap_errors)} issue(s))")
 
-    print("[6/16] Checking login on read pages and role limits on exports...")
+    print("[6/17] Checking login on read pages and role limits on exports...")
     access_errors = check_read_access(app)
     all_errors.extend(access_errors)
     print("  PASS" if not access_errors else f"  FAIL ({len(access_errors)} issue(s))")
 
-    print("[7/16] Checking reserved and duplicate usernames on registration...")
+    print("[7/17] Checking reserved and duplicate usernames on registration...")
     register_errors = check_registration(app)
     all_errors.extend(register_errors)
     print("  PASS" if not register_errors else f"  FAIL ({len(register_errors)} issue(s))")
 
-    print("[8/16] Checking that open sessions follow role, deletion and password changes...")
+    print("[8/17] Checking that open sessions follow role, deletion and password changes...")
     session_errors = check_session_revocation(app)
     all_errors.extend(session_errors)
     print("  PASS" if not session_errors else f"  FAIL ({len(session_errors)} issue(s))")
 
-    print("[9/16] Checking that debug mode is off by default...")
+    print("[9/17] Checking that debug mode is off by default...")
     debug_errors = check_debug_default()
     all_errors.extend(debug_errors)
     print("  PASS" if not debug_errors else f"  FAIL ({len(debug_errors)} issue(s))")
 
-    print("[10/16] Checking the custom 404 and 500 pages...")
+    print("[10/17] Checking the custom 404 and 500 pages...")
     page_errors = check_error_pages()
     all_errors.extend(page_errors)
     print("  PASS" if not page_errors else f"  FAIL ({len(page_errors)} issue(s))")
 
-    print("[11/16] Checking that line item changes keep the stock consistent...")
+    print("[11/17] Checking that line item changes keep the stock consistent...")
     stock_errors = check_order_item_stock(app)
     all_errors.extend(stock_errors)
     print("  PASS" if not stock_errors else f"  FAIL ({len(stock_errors)} issue(s))")
 
-    print("[12/16] Checking that cancelled and deleted orders return their stock...")
+    print("[12/17] Checking that cancelled and deleted orders return their stock...")
     restore_errors = check_order_stock_restore(app)
     all_errors.extend(restore_errors)
     print("  PASS" if not restore_errors else f"  FAIL ({len(restore_errors)} issue(s))")
 
-    print("[13/16] Checking that payments stay consistent with their orders (Y8)...")
+    print("[13/17] Checking that payments stay consistent with their orders (Y8)...")
     payment_errors = check_payment_consistency(app)
     all_errors.extend(payment_errors)
     print("  PASS" if not payment_errors else f"  FAIL ({len(payment_errors)} issue(s))")
 
-    print("[14/16] Checking that requests wait for a free database connection (Y9)...")
+    print("[14/17] Checking that requests wait for a free database connection (Y9)...")
     pool_errors = check_connection_pool()
     all_errors.extend(pool_errors)
     print("  PASS" if not pool_errors else f"  FAIL ({len(pool_errors)} issue(s))")
 
-    print("[15/16] Checking that database triggers write the audit log (Y10)...")
+    print("[15/17] Checking that database triggers write the audit log (Y10)...")
     audit_errors = check_audit_log(app)
     all_errors.extend(audit_errors)
     print("  PASS" if not audit_errors else f"  FAIL ({len(audit_errors)} issue(s))")
 
-    print("[16/16] Checking live database endpoints (if PostgreSQL is running)...")
+    print("[16/17] Checking that the schema rejects invalid data (O1)...")
+    check_errors = check_schema_constraints()
+    all_errors.extend(check_errors)
+    print("  PASS" if not check_errors else f"  FAIL ({len(check_errors)} issue(s))")
+
+    print("[17/17] Checking live database endpoints (if PostgreSQL is running)...")
     live_errors, live_msg = check_live_db_endpoints(app)
     all_errors.extend(live_errors)
     print(f"  {live_msg}")
