@@ -1,5 +1,4 @@
 import atexit
-import os
 
 from flask import Flask, jsonify, render_template
 
@@ -59,7 +58,6 @@ def create_app(config_class=Config) -> Flask:
     app = Flask(__name__)
     app.config.from_object(config_class)
 
-    os.makedirs(app.config["UPLOAD_FOLDER"], exist_ok=True)
     atexit.register(close_pool)
 
     register_blueprints(app)

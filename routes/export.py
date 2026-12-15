@@ -58,7 +58,7 @@ EXPORT_TABLES = {
         "icon": "bi-box-seam",
         "columns": [
             "product_id", "category_id", "supplier_id", "stock_code",
-            "product_name", "description", "unit_price", "stock_quantity", "image_filename",
+            "product_name", "description", "unit_price", "stock_quantity",
         ],
         "order_by": "product_id ASC",
         "search_columns": ["stock_code", "product_name", "description"],

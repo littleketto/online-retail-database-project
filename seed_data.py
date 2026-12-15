@@ -392,8 +392,8 @@ def generate_product_seed(
     fallback_category_id = category_ids.get("Miscellaneous", next(iter(category_ids.values())))
     query = (
         "INSERT INTO products "
-        "(category_id, supplier_id, stock_code, product_name, description, unit_price, stock_quantity, image_filename) "
-        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s) "
+        "(category_id, supplier_id, stock_code, product_name, description, unit_price, stock_quantity) "
+        "VALUES (%s, %s, %s, %s, %s, %s, %s) "
         "ON CONFLICT (stock_code) DO NOTHING"
     )
 
@@ -416,7 +416,6 @@ def generate_product_seed(
                     description,
                     item["unit_price"],
                     stock_quantity,
-                    None,
                 ),
             )
         )
@@ -480,17 +479,18 @@ def generate_order_seed(
     statuses, status_weights = zip(*ORDER_STATUS_WEIGHTS)
     methods, method_weights = zip(*PAYMENT_METHOD_WEIGHTS)
 
+    # The database derives order_items.line_total and, by trigger, orders.total_amount
     order_query = (
         "INSERT INTO orders "
-        "(customer_id, invoice_no, order_date, order_status, payment_method, shipping_address, total_amount) "
-        "VALUES (%s, %s, %s, %s, %s, %s, %s) "
+        "(customer_id, invoice_no, order_date, order_status, payment_method, shipping_address) "
+        "VALUES (%s, %s, %s, %s, %s, %s) "
         "ON CONFLICT (invoice_no) DO NOTHING"
     )
     # order_id and product_id are looked up by their natural keys, so no ids are hard-coded
     item_query = (
         "INSERT INTO order_items "
-        "(order_id, product_id, quantity, unit_price, discount_rate, line_total, item_notes) "
-        "SELECT o.order_id, p.product_id, %s, %s, %s, %s, %s "
+        "(order_id, product_id, quantity, unit_price, discount_rate, item_notes) "
+        "SELECT o.order_id, p.product_id, %s, %s, %s, %s "
         "FROM orders o JOIN products p ON p.stock_code = %s "
         "WHERE o.invoice_no = %s "
         "AND NOT EXISTS (SELECT 1 FROM order_items oi "
@@ -507,15 +507,12 @@ def generate_order_seed(
         )
 
         item_statements = []
-        total_amount = 0.0
         for stock_code, item in invoice["items"].items():
             discount_rate = rng.choice((0.05, 0.10)) if rng.random() < 0.1 else 0.0
-            line_total = round(item["quantity"] * item["unit_price"] * (1 - discount_rate), 2)
-            total_amount += line_total
             item_statements.append(
                 (
                     item_query,
-                    (item["quantity"], item["unit_price"], discount_rate, line_total, None,
+                    (item["quantity"], item["unit_price"], discount_rate, None,
                      stock_code, invoice_no),
                 )
             )
@@ -530,7 +527,6 @@ def generate_order_seed(
                     rng.choices(statuses, weights=status_weights)[0],
                     rng.choices(methods, weights=method_weights)[0],
                     address,
-                    round(total_amount, 2),
                 ),
             )
         )

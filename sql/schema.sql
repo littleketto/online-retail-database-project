@@ -32,6 +32,10 @@ CREATE TABLE IF NOT EXISTS orders (
     payment_method    VARCHAR(30)    NOT NULL
                       CHECK (payment_method IN ('Credit Card', 'Bank Transfer', 'PayPal')),
     shipping_address  TEXT           NOT NULL,
+    -- Deliberate denormalization: this is SUM(order_items.line_total), stored because order lists,
+    -- dashboards, reports and fn_customer_tier() read it far more often than items change. It
+    -- cannot be a generated column, as those only see their own row. trg_order_items_sync_total
+    -- recalculates it on every item change. Only an order that never had items keeps an entered amount.
     total_amount      NUMERIC(10, 2) NOT NULL DEFAULT 0.00,
     CONSTRAINT ck_orders_invoice_no CHECK (length(trim(invoice_no)) > 0),
     CONSTRAINT ck_orders_shipping_address CHECK (length(trim(shipping_address)) > 0),
@@ -80,7 +84,6 @@ CREATE TABLE IF NOT EXISTS products (
     description     TEXT,
     unit_price      NUMERIC(10, 2) NOT NULL CHECK (unit_price >= 0),
     stock_quantity  INTEGER        NOT NULL DEFAULT 0 CHECK (stock_quantity >= 0),
-    image_filename  VARCHAR(255),
     CONSTRAINT ck_products_stock_code CHECK (length(trim(stock_code)) > 0),
     CONSTRAINT ck_products_product_name CHECK (length(trim(product_name)) > 0)
 );
@@ -94,7 +97,10 @@ CREATE TABLE IF NOT EXISTS order_items (
     quantity       INTEGER        NOT NULL CHECK (quantity > 0),
     unit_price     NUMERIC(10, 2) NOT NULL CHECK (unit_price >= 0),
     discount_rate  NUMERIC(4, 2)  NOT NULL DEFAULT 0.00,
-    line_total     NUMERIC(10, 2) NOT NULL,
+    -- Derived by the database, so it can never contradict the columns it depends on
+    line_total     NUMERIC(10, 2)
+                   GENERATED ALWAYS AS (ROUND(quantity * unit_price * (1 - discount_rate), 2)) STORED
+                   NOT NULL,
     item_notes     TEXT,
     CONSTRAINT ck_order_items_discount_rate CHECK (discount_rate BETWEEN 0 AND 1),
     CONSTRAINT ck_order_items_line_total CHECK (line_total >= 0),
@@ -209,7 +215,7 @@ CREATE TABLE IF NOT EXISTS audit_logs (
 -- Upgrade tables whose default still attributed unknown changes to 'admin'.
 ALTER TABLE audit_logs ALTER COLUMN changed_by SET DEFAULT CURRENT_USER;
 
--- Extra Table: product_images (PostgreSQL BYTEA BLOB storage for product images)
+-- Extra Table: product_images (PostgreSQL BYTEA BLOB storage; the only place images are kept)
 
 CREATE TABLE IF NOT EXISTS product_images (
     image_id    SERIAL PRIMARY KEY,
@@ -221,6 +227,87 @@ CREATE TABLE IF NOT EXISTS product_images (
     image_data  BYTEA        NOT NULL,
     uploaded_at TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
+
+-- Upgrade databases whose products still name a second copy of the image on disk.
+-- The column stays while it is the only trace of an image that is missing from product_images.
+DO $$
+DECLARE
+    v_disk_only INTEGER;
+BEGIN
+    IF EXISTS (
+        SELECT 1 FROM pg_attribute
+        WHERE attrelid = 'products'::regclass AND attname = 'image_filename' AND NOT attisdropped
+    ) THEN
+        SELECT COUNT(*) INTO v_disk_only
+        FROM products p
+        WHERE p.image_filename <> ''
+          AND NOT EXISTS (SELECT 1 FROM product_images pi WHERE pi.product_id = p.product_id);
+
+        IF v_disk_only > 0 THEN
+            RAISE WARNING 'products.image_filename was kept: % product(s) have an image only on disk. '
+                'Upload these images again or clear the column, then re-run this file', v_disk_only;
+        ELSE
+            ALTER TABLE products DROP COLUMN image_filename;
+        END IF;
+    END IF;
+END;
+$$;
+
+-- Upgrade databases whose order_items.line_total is still written by the application.
+-- PostgreSQL 16 cannot turn an existing column into a generated one, so it is replaced. Views that
+-- use it are redefined in place instead of being dropped, which keeps their grants. The block is
+-- atomic and does nothing once the column is generated. ck_order_items_line_total is dropped with
+-- the old column and added again by the ck_* block below, which therefore has to come later.
+DO $$
+DECLARE
+    v_view  RECORD;
+    v_fixed INTEGER;
+BEGIN
+    IF EXISTS (
+        SELECT 1 FROM pg_attribute
+        WHERE attrelid = 'order_items'::regclass AND attname = 'line_total' AND attgenerated = ''
+    ) THEN
+        ALTER TABLE order_items RENAME COLUMN line_total TO line_total_old;
+        ALTER TABLE order_items
+            ADD COLUMN line_total NUMERIC(10, 2)
+            GENERATED ALWAYS AS (ROUND(quantity * unit_price * (1 - discount_rate), 2)) STORED
+            NOT NULL;
+
+        -- No item row is updated here, so the order totals of corrected lines are synced by hand.
+        UPDATE orders o
+        SET total_amount = (SELECT SUM(oi.line_total) FROM order_items oi WHERE oi.order_id = o.order_id)
+        WHERE o.order_id IN (
+            SELECT order_id FROM order_items WHERE line_total <> line_total_old
+        );
+        GET DIAGNOSTICS v_fixed = ROW_COUNT;
+        IF v_fixed > 0 THEN
+            RAISE NOTICE 'Recalculated % order(s) with inconsistent line totals', v_fixed;
+        END IF;
+
+        -- The rename made these views follow the old column; point them to the new one.
+        FOR v_view IN
+            SELECT DISTINCT c.oid AS view_oid
+            FROM pg_depend d
+            JOIN pg_rewrite r ON r.oid = d.objid
+            JOIN pg_class c ON c.oid = r.ev_class
+            JOIN pg_attribute a ON a.attrelid = d.refobjid AND a.attnum = d.refobjsubid
+            WHERE d.classid = 'pg_rewrite'::regclass
+              AND d.refclassid = 'pg_class'::regclass
+              AND d.refobjid = 'order_items'::regclass
+              AND a.attname = 'line_total_old'
+              AND c.relkind = 'v'
+        LOOP
+            EXECUTE format(
+                'CREATE OR REPLACE VIEW %s AS %s',
+                v_view.view_oid::regclass,
+                replace(pg_get_viewdef(v_view.view_oid), 'line_total_old', 'line_total')
+            );
+        END LOOP;
+
+        ALTER TABLE order_items DROP COLUMN line_total_old;
+    END IF;
+END;
+$$;
 
 -- Extra Table: users (Application accounts with hashed passwords)
 

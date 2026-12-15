@@ -2,9 +2,8 @@
 from decimal import Decimal, InvalidOperation
 from math import ceil
 import os
-import uuid
 
-from flask import Blueprint, Response, abort, current_app, flash, redirect, render_template, request, send_from_directory, url_for
+from flask import Blueprint, Response, abort, flash, redirect, render_template, request, url_for
 import psycopg2
 from psycopg2 import errors
 from werkzeug.utils import secure_filename
@@ -42,7 +41,7 @@ COUNT_PRODUCTS_SQL = (
 LIST_PRODUCTS_SQL = (
     "SELECT p.product_id, p.category_id, p.supplier_id, p.stock_code, "
     "p.product_name, p.description, p.unit_price, p.stock_quantity, "
-    "p.image_filename, pi.file_size AS blob_size, pi.mime_type AS blob_mime, "
+    "pi.file_size AS blob_size, pi.mime_type AS blob_mime, "
     "c.category_name, c.department, s.company_name AS supplier_name "
     "FROM products p "
     "JOIN categories c ON c.category_id = p.category_id "
@@ -56,7 +55,7 @@ LIST_PRODUCTS_SQL = (
 GET_PRODUCT_SQL = (
     "SELECT p.product_id, p.category_id, p.supplier_id, p.stock_code, "
     "p.product_name, p.description, p.unit_price, p.stock_quantity, "
-    "p.image_filename, pi.file_size AS blob_size, pi.mime_type AS blob_mime, "
+    "pi.filename AS blob_filename, pi.file_size AS blob_size, pi.mime_type AS blob_mime, "
     "c.category_name, c.department, c.tax_rate, "
     "s.company_name AS supplier_name, s.country AS supplier_country, "
     "s.lead_time_days, s.contact_email AS supplier_email "
@@ -148,9 +147,9 @@ LIST_SUPPLIER_OPTIONS_SQL = (
 INSERT_PRODUCT_SQL = (
     "INSERT INTO products "
     "(category_id, supplier_id, stock_code, product_name, description, "
-    "unit_price, stock_quantity, image_filename) "
+    "unit_price, stock_quantity) "
     "VALUES (%(category_id)s, %(supplier_id)s, %(stock_code)s, %(product_name)s, "
-    "%(description)s, %(unit_price)s, %(stock_quantity)s, %(image_filename)s) "
+    "%(description)s, %(unit_price)s, %(stock_quantity)s) "
     "RETURNING product_id"
 )
 
@@ -159,7 +158,7 @@ UPDATE_PRODUCT_SQL = (
     "category_id = %(category_id)s, supplier_id = %(supplier_id)s, "
     "stock_code = %(stock_code)s, product_name = %(product_name)s, "
     "description = %(description)s, unit_price = %(unit_price)s, "
-    "stock_quantity = %(stock_quantity)s, image_filename = %(image_filename)s "
+    "stock_quantity = %(stock_quantity)s "
     "WHERE product_id = %(product_id)s"
 )
 
@@ -321,50 +320,6 @@ def _is_allowed_image(filename: str) -> bool:
     return ext in Config.ALLOWED_EXTENSIONS
 
 
-def _get_upload_folder() -> str:
-    """Return the configured product image upload directory, creating it if needed."""
-    upload_folder = current_app.config.get("UPLOAD_FOLDER", Config.UPLOAD_FOLDER)
-    os.makedirs(upload_folder, exist_ok=True)
-    return upload_folder
-
-
-def _save_product_image(uploaded_file) -> str | None:
-    """Securely store an uploaded product image and return its relative filename."""
-    if not uploaded_file or not uploaded_file.filename:
-        return None
-
-    original_name = secure_filename(uploaded_file.filename)
-    if not original_name or not _is_allowed_image(original_name):
-        return None
-
-    stem, ext = os.path.splitext(original_name)
-    safe_stem = (stem[:80] or "product").strip("._-") or "product"
-    unique_filename = f"{uuid.uuid4().hex[:12]}_{safe_stem}{ext.lower()}"
-
-    upload_folder = _get_upload_folder()
-    target_path = os.path.join(upload_folder, unique_filename)
-    uploaded_file.save(target_path)
-    return unique_filename
-
-
-def _remove_product_image(filename: str | None) -> None:
-    """Safely delete a stored product image inside the upload directory."""
-    if not filename:
-        return
-    safe_name = os.path.basename(filename)
-    if safe_name != filename:
-        return
-    upload_folder = os.path.realpath(_get_upload_folder())
-    target_path = os.path.realpath(os.path.join(upload_folder, safe_name))
-    if not target_path.startswith(upload_folder + os.sep):
-        return
-    try:
-        if os.path.isfile(target_path):
-            os.remove(target_path)
-    except OSError:
-        pass
-
-
 def validate_product_form(form, files=None, exclude_id: int = None, allow_stock_adjustment: bool = False):
     """Clean and validate submitted product fields. Returns (data, errors)."""
     data, form_errors = {}, {}
@@ -444,8 +399,12 @@ def validate_product_form(form, files=None, exclude_id: int = None, allow_stock_
         if not _is_allowed_image(uploaded_file.filename):
             allowed = ", ".join(sorted(Config.ALLOWED_EXTENSIONS)).upper()
             form_errors["product_image"] = f"Invalid image format. Allowed: {allowed}."
+        elif _read_uploaded_image_blob(uploaded_file) is None:
+            # There is no copy on disk to fall back to, so an unusable upload must not pass silently.
+            form_errors["product_image"] = (
+                "The image is empty, larger than 5 MB or has an unsupported file name."
+            )
 
-    data["image_filename"] = None
     return data, form_errors
 
 
@@ -529,23 +488,15 @@ def product_detail(product_id: int):
 
 @products_bp.route("/<int:product_id>/image")
 def serve_product_image(product_id: int):
-    """Serve a product image directly from PostgreSQL BYTEA BLOB storage (with disk fallback)."""
+    """Serve a product image from product_images, the only place images are stored."""
     blob = get_product_blob(product_id)
-    if blob is not None and blob["image_data"] is not None:
-        response = Response(bytes(blob["image_data"]), mimetype=blob["mime_type"])
-        response.headers["Content-Disposition"] = f'inline; filename="{blob["filename"]}"'
-        response.headers["Cache-Control"] = "public, max-age=3600"
-        return response
+    if blob is None:
+        abort(404)
 
-    product = get_product(product_id)
-    if product and product["image_filename"]:
-        safe_name = os.path.basename(product["image_filename"])
-        if safe_name == product["image_filename"]:
-            upload_folder = _get_upload_folder()
-            if os.path.isfile(os.path.join(upload_folder, safe_name)):
-                return send_from_directory(upload_folder, safe_name)
-
-    abort(404)
+    response = Response(bytes(blob["image_data"]), mimetype=blob["mime_type"])
+    response.headers["Content-Disposition"] = f'inline; filename="{blob["filename"]}"'
+    response.headers["Cache-Control"] = "public, max-age=3600"
+    return response
 
 
 @products_bp.route("/new", methods=["GET", "POST"])
@@ -557,13 +508,7 @@ def create_product():
     if request.method == "POST":
         data, form_errors = validate_product_form(request.form, request.files)
         if not form_errors:
-            saved_filename = None
-            image_blob = None
-            uploaded_file = request.files.get("product_image")
-            if uploaded_file and uploaded_file.filename:
-                image_blob = _read_uploaded_image_blob(uploaded_file)
-                saved_filename = _save_product_image(uploaded_file)
-                data["image_filename"] = saved_filename
+            image_blob = _read_uploaded_image_blob(request.files.get("product_image"))
             try:
                 created = execute_query(INSERT_PRODUCT_SQL, data, returning=True)
                 if image_blob is not None:
@@ -574,14 +519,9 @@ def create_product():
                 )
                 return redirect(url_for("products.list_products"))
             except errors.UniqueViolation:
-                _remove_product_image(saved_filename)
                 form_errors["stock_code"] = "Another product already uses this stock code."
             except errors.ForeignKeyViolation:
-                _remove_product_image(saved_filename)
                 flash("Selected category or supplier no longer exists.", "danger")
-            except Exception:
-                _remove_product_image(saved_filename)
-                raise
         return render_template(
             "products/form.html",
             product=request.form,
@@ -617,21 +557,8 @@ def edit_product(product_id: int):
             allow_stock_adjustment=True,
         )
         if not form_errors:
-            old_filename = product["image_filename"]
-            new_filename = None
-            new_blob = None
+            new_blob = _read_uploaded_image_blob(request.files.get("product_image"))
             remove_image = request.form.get("remove_image") == "1"
-            uploaded_file = request.files.get("product_image")
-
-            if uploaded_file and uploaded_file.filename:
-                new_blob = _read_uploaded_image_blob(uploaded_file)
-                new_filename = _save_product_image(uploaded_file)
-                data["image_filename"] = new_filename
-            elif remove_image:
-                data["image_filename"] = None
-            else:
-                data["image_filename"] = old_filename
-
             data["product_id"] = product_id
             try:
                 execute_query(UPDATE_PRODUCT_SQL, data)
@@ -640,17 +567,10 @@ def edit_product(product_id: int):
                 elif remove_image:
                     delete_product_blob(product_id)
             except errors.UniqueViolation:
-                _remove_product_image(new_filename)
                 form_errors["stock_code"] = "Another product already uses this stock code."
             except errors.ForeignKeyViolation:
-                _remove_product_image(new_filename)
                 flash("Selected category or supplier no longer exists.", "danger")
-            except Exception:
-                _remove_product_image(new_filename)
-                raise
             else:
-                if (new_filename or remove_image) and old_filename and old_filename != new_filename:
-                    _remove_product_image(old_filename)
                 flash(
                     f"Product #{product_id} ({data['product_name']}) updated "
                     f"(stock: {data['stock_quantity']}).",
@@ -659,7 +579,7 @@ def edit_product(product_id: int):
                 return redirect(url_for("products.list_products"))
 
         form_state = dict(request.form)
-        form_state["image_filename"] = product["image_filename"]
+        form_state["blob_filename"] = product.get("blob_filename")
         form_state["blob_size"] = product.get("blob_size")
         form_state["blob_mime"] = product.get("blob_mime")
         return render_template(
@@ -742,7 +662,7 @@ def delete_product(product_id: int):
         return redirect(url_for("products.list_products"))
 
     try:
-        # Product reviews are removed via ON DELETE CASCADE
+        # Product reviews and the stored image are removed via ON DELETE CASCADE
         execute_query(DELETE_PRODUCT_SQL, (product_id,))
     except errors.ForeignKeyViolation:
         flash(
@@ -751,6 +671,5 @@ def delete_product(product_id: int):
             "danger",
         )
     else:
-        _remove_product_image(product["image_filename"])
         flash(f"Product #{product_id} ({product['product_name']}) was deleted.", "success")
     return redirect(url_for("products.list_products"))

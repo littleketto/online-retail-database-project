@@ -37,15 +37,13 @@
     <div class="col-lg-4">
         <div class="card card-shadow h-100">
             <div class="card-body text-center d-flex flex-column justify-content-center align-items-center p-4">
-                {% if product.blob_size or product.image_filename %}
+                {% if product.blob_size %}
                 <img src="{{ url_for('products.serve_product_image', product_id=product.product_id) }}"
                      alt="{{ product.product_name }}"
                      class="img-fluid rounded border mb-3" style="max-height: 220px; object-fit: contain;">
-                {% if product.blob_size %}
                 <span class="badge text-bg-info text-dark">
                     <i class="bi bi-database me-1"></i>PostgreSQL BLOB ({{ "{:.1f}".format(product.blob_size / 1024) }} KB)
                 </span>
-                {% endif %}
                 {% else %}
                 <div class="rounded border bg-light d-flex align-items-center justify-content-center text-muted mb-2"
                      style="width: 140px; height: 140px;">

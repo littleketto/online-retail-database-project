@@ -92,7 +92,7 @@ online-retail-database-project/
    - `display_order` `INTEGER NOT NULL DEFAULT 0`
    - `is_active` `BOOLEAN NOT NULL DEFAULT TRUE`
 
-4. **`products`** (6 non-key columns, 2 FKs)
+4. **`products`** (5 non-key columns, 2 FKs)
    - `product_id` `SERIAL PRIMARY KEY`
    - `category_id` `INTEGER NOT NULL REFERENCES categories(category_id) ON DELETE RESTRICT`
    - `supplier_id` `INTEGER NOT NULL REFERENCES suppliers(supplier_id) ON DELETE RESTRICT`
@@ -101,7 +101,7 @@ online-retail-database-project/
    - `description` `TEXT`
    - `unit_price` `NUMERIC(10, 2) NOT NULL CHECK (unit_price >= 0)`
    - `stock_quantity` `INTEGER NOT NULL DEFAULT 0 CHECK (stock_quantity >= 0)`
-   - `image_filename` `VARCHAR(255)`
+   - *(The image is stored only in the extra table `product_images`)*
 
 ---
 
@@ -137,7 +137,7 @@ online-retail-database-project/
    - `quantity` `INTEGER NOT NULL CHECK (quantity > 0)`
    - `unit_price` `NUMERIC(10, 2) NOT NULL CHECK (unit_price >= 0)`
    - `discount_rate` `NUMERIC(4, 2) NOT NULL DEFAULT 0.00`
-   - `line_total` `NUMERIC(10, 2) NOT NULL`
+   - `line_total` `NUMERIC(10, 2) GENERATED ALWAYS AS (ROUND(quantity * unit_price * (1 - discount_rate), 2)) STORED NOT NULL`
    - `item_notes` `TEXT`
 
 8. **`reviews`** (5 non-key columns, 2 FKs)

@@ -6,6 +6,7 @@ Usage:
 """
 
 import ast
+import io
 import json
 import os
 import re
@@ -26,6 +27,7 @@ from dotenv import load_dotenv
 from flask import render_template, session
 from psycopg2.extensions import TRANSACTION_STATUS_IDLE
 from psycopg2.pool import PoolError
+from werkzeug.datastructures import FileStorage
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 if str(ROOT_DIR) not in sys.path:
@@ -41,7 +43,7 @@ if not os.environ.get("APP_DB_PASSWORD", "").strip():
 import db
 from app import create_app
 from config import Config
-from routes import auth, customers, export, order_items, orders, payments, reviews
+from routes import auth, customers, export, order_items, orders, payments, products, reviews
 
 MAIN_ENTITIES = (
     "customers",
@@ -110,6 +112,12 @@ CHECK_CONSTRAINTS = {
 UNIQUE_CONSTRAINTS = (
     ("order_items", "uq_order_items_order_product", "order_id, product_id"),
     ("reviews", "uq_reviews_product_customer", "product_id, customer_id"),
+)
+
+# Definition of the generated column order_items.line_total (O3)
+LINE_TOTAL_SQL = (
+    "line_total NUMERIC(10, 2) "
+    "GENERATED ALWAYS AS (ROUND(quantity * unit_price * (1 - discount_rate), 2)) STORED"
 )
 
 EXTRA_BLUEPRINTS = ("auth", "audit", "export", "dashboard")
@@ -682,6 +690,7 @@ class FakeStockDb:
             self.quantity = None
         elif query == order_items.UPDATE_ORDER_ITEM_SQL:
             self.quantity = params["quantity"]
+            self._row = {"line_total": Decimal("1.00")}
         elif query == order_items.INSERT_ORDER_ITEM_SQL:
             if self.duplicate:
                 raise psycopg2.errors.UniqueViolation("duplicate key")
@@ -1579,7 +1588,6 @@ def check_live_constraints() -> list:
     invalid = {
         ("categories", "tax_rate"): (-5, "-0.01", "1.01"),
         ("order_items", "discount_rate"): ("9.99", "-0.01", "1.01"),
-        ("order_items", "line_total"): ("-0.01",),
         ("orders", "total_amount"): ("-0.01",),
         ("shipments", "estimated_delivery"): ("2026-01-09",),
         ("customers", "email"): bad_emails,
@@ -1589,7 +1597,6 @@ def check_live_constraints() -> list:
     valid = {
         ("categories", "tax_rate"): (0, 1),
         ("order_items", "discount_rate"): (0, 1),
-        ("order_items", "line_total"): (0,),
         ("orders", "total_amount"): (0,),
         ("shipments", "estimated_delivery"): ("2026-01-10", "2026-01-11", None),
         ("customers", "email"): (f"o'neil.{tag}+shop@mail.example.co.uk",),
@@ -1632,7 +1639,7 @@ def check_live_constraints() -> list:
             insert("orders", customer_id=ids["customers"], invoice_no=tag,
                    payment_method="PayPal", shipping_address="Nowhere")
             insert("order_items", order_id=ids["orders"], product_id=ids["products"],
-                   quantity=1, unit_price=1, line_total=1)
+                   quantity=1, unit_price=1)
             insert("shipments", order_id=ids["orders"], carrier_name="DHL", tracking_number=tag,
                    shipping_date="2026-01-10")
             insert("reviews", product_id=ids["products"], customer_id=ids["customers"],
@@ -1642,6 +1649,8 @@ def check_live_constraints() -> list:
             insert("users", username=tag, email=email, password_hash="x")
 
             for table, column in CHECK_CONSTRAINTS:
+                if (table, column) == ("order_items", "line_total"):
+                    continue  # generated, so it cannot be written; see check_live_redundant_data()
                 name = f"ck_{table}_{column}"
                 for value in invalid.get((table, column), ("", "   ")):
                     got = violated(table, column, value)
@@ -1770,8 +1779,8 @@ def check_live_unique_constraints() -> list:
         "VALUES (%s, %s, %s, 'Check', 1) RETURNING product_id AS id"
     )
     insert_item = (
-        "INSERT INTO order_items (order_id, product_id, quantity, unit_price, line_total) "
-        "VALUES (%s, %s, 1, 1, 1) RETURNING item_id AS id"
+        "INSERT INTO order_items (order_id, product_id, quantity, unit_price) "
+        "VALUES (%s, %s, 1, 1) RETURNING item_id AS id"
     )
     insert_review = (
         "INSERT INTO reviews (product_id, customer_id, rating, review_title, review_text) "
@@ -1833,6 +1842,198 @@ def check_live_unique_constraints() -> list:
     return errors
 
 
+def check_redundant_data(app) -> list:
+    """O3: verify line_total is only derived by the database and images live only in product_images."""
+    errors = []
+    raw_schema = (ROOT_DIR / "sql" / "schema.sql").read_text(encoding="utf-8")
+    schema = " ".join(raw_schema.split())
+
+    def create_table(table):
+        return schema.partition(f"CREATE TABLE IF NOT EXISTS {table} (")[2].partition(";")[0]
+
+    if LINE_TOTAL_SQL not in create_table("order_items"):
+        errors.append("order_items.line_total is not a generated column in CREATE TABLE.")
+    upgrade = schema.find(f"ADD COLUMN {LINE_TOTAL_SQL}")
+    if upgrade == -1:
+        errors.append("sql/schema.sql does not convert line_total of an existing order_items table.")
+    elif upgrade > schema.find("('order_items', 'ck_order_items_line_total'"):
+        errors.append("line_total is converted after the block that restores its CHECK constraint.")
+    if re.search(r"DROP (VIEW|TRIGGER)\b(?! IF EXISTS trg_)|\bCASCADE;", schema):
+        errors.append("sql/schema.sql drops dependent objects, which loses their grants.")
+    if "image_filename" in create_table("products"):
+        errors.append("CREATE TABLE products still has image_filename.")
+    if "ALTER TABLE products DROP COLUMN image_filename;" not in schema:
+        errors.append("sql/schema.sql does not remove image_filename from an existing products table.")
+    if "Deliberate denormalization" not in create_table("orders"):
+        errors.append("sql/schema.sql does not explain why orders.total_amount is stored.")
+
+    write_re = re.compile(
+        r"INSERT INTO order_items\s*\([^)]*\bline_total\b"
+        r"|UPDATE order_items SET (?:(?!WHERE|RETURNING).)*\bline_total\s*=",
+        re.IGNORECASE | re.DOTALL,
+    )
+    for path in [*ROOT_DIR.glob("*.py"), *(ROOT_DIR / "routes").glob("*.py")]:
+        # Adjacent string literals are a single constant in the syntax tree.
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"), filename=str(path))):
+            if not (isinstance(node, ast.Constant) and isinstance(node.value, str)):
+                continue
+            location = f"{path.relative_to(ROOT_DIR)}:{node.lineno}"
+            if write_re.search(node.value):
+                errors.append(f"{location} writes the generated column line_total.")
+            if "image_filename" in node.value:
+                errors.append(f"{location} uses the removed column image_filename.")
+
+    users = FakeUsersTable()
+    client = app.test_client()
+    open_session(client, users.add("image_admin", "admin"))
+    image = b"\x89PNG fake image"
+    product = {"product_id": 7, "product_name": "Mug", "blob_size": 3, "blob_filename": "old.png"}
+
+    def submit(url, upload=None, **fields):
+        """Post the product form; return the status and the executed (query, params) pairs."""
+        form = {
+            "stock_code": "MUG", "product_name": "Mug", "category_id": "1", "supplier_id": "1",
+            "unit_price": "2.50", "stock_quantity": "5", **fields,
+        }
+        if upload is not None:
+            form["product_image"] = (io.BytesIO(upload), "mug.png")
+        execute = Mock(return_value={"product_id": 7})
+        with patch.multiple(
+            products,
+            is_stock_code_taken=Mock(return_value=False),
+            get_product=Mock(return_value=product),
+            fetch_all=Mock(return_value=[]),
+            execute_query=execute,
+        ), patch.object(FileStorage, "save", side_effect=AssertionError("Image written to disk")):
+            status = client.post(url, data=form, content_type="multipart/form-data").status_code
+        return status, [call.args for call in execute.call_args_list]
+
+    with users.patched():
+        for url, write_sql in (
+            ("/products/new", products.INSERT_PRODUCT_SQL),
+            ("/products/7/edit", products.UPDATE_PRODUCT_SQL),
+        ):
+            try:
+                status, calls = submit(url, image)
+            except AssertionError as exc:
+                errors.append(f"{url}: {exc}")
+                continue
+            if status != 302 or [c[0] for c in calls] != [write_sql, products.UPSERT_PRODUCT_BLOB_SQL]:
+                errors.append(f"{url}: the image was not saved to product_images (status {status}).")
+            elif calls[1][1]["product_id"] != 7 or calls[1][1]["image_data"].adapted != image:
+                errors.append(f"{url}: product_images received the wrong image.")
+
+            status, calls = submit(url)
+            if status != 302 or [c[0] for c in calls] != [write_sql]:
+                errors.append(f"{url}: a form without an image changed product_images.")
+
+            # Nothing may be saved if the image would be lost.
+            status, calls = submit(url, b"")
+            if status != 400 or calls:
+                errors.append(f"{url}: an empty image was not rejected (status {status}).")
+
+        status, calls = submit("/products/7/edit", remove_image="1")
+        if status != 302 or calls[1:] != [(products.DELETE_PRODUCT_BLOB_SQL, (7,))]:
+            errors.append("Removing an image does not delete it from product_images.")
+
+        stored = {"filename": "mug.png", "mime_type": "image/png", "image_data": image}
+        for blob, status in ((stored, 200), (None, 404)):
+            with patch.object(products, "fetch_one", Mock(return_value=blob)):
+                response = client.get("/products/7/image")
+            if response.status_code != status or (blob and response.data != image):
+                errors.append(f"Image request: expected {status}, got {response.status_code}.")
+
+    return errors
+
+
+def check_live_redundant_data() -> list:
+    """O3: let the live database derive the totals in a transaction that is rolled back."""
+    columns = {
+        (row["table_name"], row["attname"]): row["attgenerated"]
+        for row in db.fetch_all(
+            "SELECT attrelid::regclass::text AS table_name, attname, attgenerated::text "
+            "FROM pg_attribute WHERE NOT attisdropped "
+            "AND attrelid IN ('order_items'::regclass, 'products'::regclass)"
+        )
+    }
+    if columns.get(("order_items", "line_total")) != "s":  # s = STORED
+        return ["Live order_items.line_total is not generated, re-apply sql/schema.sql (O3)."]
+
+    errors = []
+    if ("products", "image_filename") in columns:
+        errors.append(
+            "Live products.image_filename still exists, re-apply sql/schema.sql and "
+            "follow its warning about images that exist only on disk (O3)."
+        )
+
+    class Rollback(Exception):
+        """Ends the transaction without saving anything."""
+
+    tag = secrets.token_hex(8)
+    try:
+        with db.transaction() as cur:
+
+            def run(query, *params):
+                """Execute a query returning one value."""
+                cur.execute(query, params)
+                return next(iter(cur.fetchone().values()))
+
+            def expect(line_total, case):
+                got = run("SELECT line_total FROM order_items WHERE item_id = %s", item_id)
+                total = run("SELECT total_amount FROM orders WHERE order_id = %s", order_id)
+                if (got, total) != (Decimal(line_total), Decimal(line_total)):
+                    errors.append(
+                        f"{case}: expected line and order total {line_total}, got {got} and {total}."
+                    )
+
+            customer_id = run(
+                "INSERT INTO customers (first_name, last_name, email, country) "
+                "VALUES ('Check', 'Test', %s, 'Nowhere') RETURNING customer_id",
+                f"{tag}@example.com",
+            )
+            category_id = run(
+                "INSERT INTO categories (category_name, department) "
+                "VALUES (%s, 'Check') RETURNING category_id",
+                tag,
+            )
+            supplier_id = run(
+                "INSERT INTO suppliers (company_name, contact_name, contact_email, country) "
+                "VALUES (%s, 'Check', %s, 'Nowhere') RETURNING supplier_id",
+                tag, f"{tag}@example.com",
+            )
+            product_id = run(
+                "INSERT INTO products (category_id, supplier_id, stock_code, product_name, unit_price) "
+                "VALUES (%s, %s, %s, 'Check', 1) RETURNING product_id",
+                category_id, supplier_id, tag,
+            )
+            order_id = run(
+                "INSERT INTO orders (customer_id, invoice_no, payment_method, shipping_address) "
+                "VALUES (%s, %s, 'PayPal', 'Nowhere') RETURNING order_id",
+                customer_id, tag,
+            )
+            item_id = run(
+                "INSERT INTO order_items (order_id, product_id, quantity, unit_price, discount_rate) "
+                "VALUES (%s, %s, 3, 9.99, 0.10) RETURNING item_id",
+                order_id, product_id,
+            )
+            expect("26.97", "Insert")
+            cur.execute("UPDATE order_items SET quantity = 5 WHERE item_id = %s", (item_id,))
+            expect("44.96", "Update")  # 44.955 is rounded half up
+
+            cur.execute("SAVEPOINT o3")
+            try:
+                cur.execute("UPDATE order_items SET line_total = 1 WHERE item_id = %s", (item_id,))
+                errors.append("line_total can still be written by hand.")
+            except psycopg2.errors.GeneratedAlways:
+                pass
+            cur.execute("ROLLBACK TO SAVEPOINT o3")
+            raise Rollback
+    except Rollback:
+        pass
+
+    return errors
+
+
 def check_live_db_endpoints(app) -> tuple:
     """Optionally test live GET endpoints if PostgreSQL is reachable."""
     try:
@@ -1864,6 +2065,10 @@ def check_live_db_endpoints(app) -> tuple:
         errors.extend(check_live_unique_constraints())
     except psycopg2.Error as exc:
         errors.append(f"Live unique constraint check failed (O2): {exc}")
+    try:
+        errors.extend(check_live_redundant_data())
+    except psycopg2.Error as exc:
+        errors.append(f"Live redundant data check failed (O3): {exc}")
 
     client = app.test_client()
     # Without a session every endpoint redirects to /login, which would pass as a 200.
@@ -1894,92 +2099,97 @@ def main() -> int:
 
     all_errors = []
 
-    print("[1/18]Checking blueprint and CRUD route registration...")
+    print("[1/19]Checking blueprint and CRUD route registration...")
     bp_errors = check_blueprints_and_routes(app)
     all_errors.extend(bp_errors)
     print("  PASS" if not bp_errors else f"  FAIL ({len(bp_errors)} issue(s))")
 
-    print("[2/18]Checking /health, /login, and /logout session flow...")
+    print("[2/19]Checking /health, /login, and /logout session flow...")
     auth_errors = check_auth_and_health(app)
     all_errors.extend(auth_errors)
     print("  PASS" if not auth_errors else f"  FAIL ({len(auth_errors)} issue(s))")
 
-    print("[3/18]Running static SQL injection safety checks...")
+    print("[3/19]Running static SQL injection safety checks...")
     sql_errors = check_sql_safety()
     all_errors.extend(sql_errors)
     print("  PASS" if not sql_errors else f"  FAIL ({len(sql_errors)} issue(s))")
 
-    print("[4/18]Checking that FLASK_SECRET_KEY is mandatory...")
+    print("[4/19]Checking that FLASK_SECRET_KEY is mandatory...")
     key_errors = check_secret_key_required()
     all_errors.extend(key_errors)
     print("  PASS" if not key_errors else f"  FAIL ({len(key_errors)} issue(s))")
 
-    print("[5/18]Checking first-admin bootstrap and absence of default credentials...")
+    print("[5/19]Checking first-admin bootstrap and absence of default credentials...")
     bootstrap_errors = check_admin_bootstrap(app)
     all_errors.extend(bootstrap_errors)
     print("  PASS" if not bootstrap_errors else f"  FAIL ({len(bootstrap_errors)} issue(s))")
 
-    print("[6/18] Checking login on read pages and role limits on exports...")
+    print("[6/19] Checking login on read pages and role limits on exports...")
     access_errors = check_read_access(app)
     all_errors.extend(access_errors)
     print("  PASS" if not access_errors else f"  FAIL ({len(access_errors)} issue(s))")
 
-    print("[7/18] Checking reserved and duplicate usernames on registration...")
+    print("[7/19] Checking reserved and duplicate usernames on registration...")
     register_errors = check_registration(app)
     all_errors.extend(register_errors)
     print("  PASS" if not register_errors else f"  FAIL ({len(register_errors)} issue(s))")
 
-    print("[8/18] Checking that open sessions follow role, deletion and password changes...")
+    print("[8/19] Checking that open sessions follow role, deletion and password changes...")
     session_errors = check_session_revocation(app)
     all_errors.extend(session_errors)
     print("  PASS" if not session_errors else f"  FAIL ({len(session_errors)} issue(s))")
 
-    print("[9/18] Checking that debug mode is off by default...")
+    print("[9/19] Checking that debug mode is off by default...")
     debug_errors = check_debug_default()
     all_errors.extend(debug_errors)
     print("  PASS" if not debug_errors else f"  FAIL ({len(debug_errors)} issue(s))")
 
-    print("[10/18] Checking the custom 404 and 500 pages...")
+    print("[10/19] Checking the custom 404 and 500 pages...")
     page_errors = check_error_pages()
     all_errors.extend(page_errors)
     print("  PASS" if not page_errors else f"  FAIL ({len(page_errors)} issue(s))")
 
-    print("[11/18] Checking that line item changes keep the stock consistent...")
+    print("[11/19] Checking that line item changes keep the stock consistent...")
     stock_errors = check_order_item_stock(app)
     all_errors.extend(stock_errors)
     print("  PASS" if not stock_errors else f"  FAIL ({len(stock_errors)} issue(s))")
 
-    print("[12/18] Checking that cancelled and deleted orders return their stock...")
+    print("[12/19] Checking that cancelled and deleted orders return their stock...")
     restore_errors = check_order_stock_restore(app)
     all_errors.extend(restore_errors)
     print("  PASS" if not restore_errors else f"  FAIL ({len(restore_errors)} issue(s))")
 
-    print("[13/18] Checking that payments stay consistent with their orders (Y8)...")
+    print("[13/19] Checking that payments stay consistent with their orders (Y8)...")
     payment_errors = check_payment_consistency(app)
     all_errors.extend(payment_errors)
     print("  PASS" if not payment_errors else f"  FAIL ({len(payment_errors)} issue(s))")
 
-    print("[14/18] Checking that requests wait for a free database connection (Y9)...")
+    print("[14/19] Checking that requests wait for a free database connection (Y9)...")
     pool_errors = check_connection_pool()
     all_errors.extend(pool_errors)
     print("  PASS" if not pool_errors else f"  FAIL ({len(pool_errors)} issue(s))")
 
-    print("[15/18] Checking that database triggers write the audit log (Y10)...")
+    print("[15/19] Checking that database triggers write the audit log (Y10)...")
     audit_errors = check_audit_log(app)
     all_errors.extend(audit_errors)
     print("  PASS" if not audit_errors else f"  FAIL ({len(audit_errors)} issue(s))")
 
-    print("[16/18] Checking that the schema rejects invalid data (O1)...")
+    print("[16/19] Checking that the schema rejects invalid data (O1)...")
     check_errors = check_schema_constraints()
     all_errors.extend(check_errors)
     print("  PASS" if not check_errors else f"  FAIL ({len(check_errors)} issue(s))")
 
-    print("[17/18] Checking that duplicate records are rejected with a message (O2)...")
+    print("[17/19] Checking that duplicate records are rejected with a message (O2)...")
     duplicate_errors = check_duplicate_records(app)
     all_errors.extend(duplicate_errors)
     print("  PASS" if not duplicate_errors else f"  FAIL ({len(duplicate_errors)} issue(s))")
 
-    print("[18/18] Checking live database endpoints (if PostgreSQL is running)...")
+    print("[18/19] Checking that derived values and images are stored only once (O3)...")
+    redundancy_errors = check_redundant_data(app)
+    all_errors.extend(redundancy_errors)
+    print("  PASS" if not redundancy_errors else f"  FAIL ({len(redundancy_errors)} issue(s))")
+
+    print("[19/19] Checking live database endpoints (if PostgreSQL is running)...")
     live_errors, live_msg = check_live_db_endpoints(app)
     all_errors.extend(live_errors)
     print(f"  {live_msg}")

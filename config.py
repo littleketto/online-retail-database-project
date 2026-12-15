@@ -70,8 +70,7 @@ class Config:
     if DB_POOL_MIN > DB_POOL_MAX:
         raise RuntimeError("DB_POOL_MIN must not be greater than DB_POOL_MAX.")
 
-    # File Upload Settings (for product images)
-    UPLOAD_FOLDER = os.path.join(BASE_DIR, "static", "uploads")
+    # File Upload Settings (product images are stored in the product_images table)
     MAX_CONTENT_LENGTH = 5 * 1024 * 1024  # 5 MB max upload size
     ALLOWED_EXTENSIONS = {"png", "jpg", "jpeg", "webp"}
 

@@ -1,5 +1,5 @@
 """Order items module: raw SQL queries and Flask routes for the order_items table."""
-from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+from decimal import Decimal, InvalidOperation
 from math import ceil
 
 from flask import Blueprint, abort, flash, redirect, render_template, request, url_for
@@ -92,20 +92,21 @@ LIST_ORDER_OPTIONS_SQL = (
     "LIMIT 500"
 )
 
+# line_total is a generated column: PostgreSQL computes it and rejects any attempt to write it.
 INSERT_ORDER_ITEM_SQL = (
     "INSERT INTO order_items "
-    "(order_id, product_id, quantity, unit_price, discount_rate, line_total, item_notes) "
+    "(order_id, product_id, quantity, unit_price, discount_rate, item_notes) "
     "VALUES (%(order_id)s, %(product_id)s, %(quantity)s, %(unit_price)s, "
-    "%(discount_rate)s, %(line_total)s, %(item_notes)s) "
+    "%(discount_rate)s, %(item_notes)s) "
     "RETURNING item_id"
 )
 
 UPDATE_ORDER_ITEM_SQL = (
     "UPDATE order_items SET "
     "quantity = %(quantity)s, unit_price = %(unit_price)s, "
-    "discount_rate = %(discount_rate)s, line_total = %(line_total)s, "
-    "item_notes = %(item_notes)s "
-    "WHERE item_id = %(item_id)s"
+    "discount_rate = %(discount_rate)s, item_notes = %(item_notes)s "
+    "WHERE item_id = %(item_id)s "
+    "RETURNING line_total"
 )
 
 DELETE_ORDER_ITEM_SQL = (
@@ -165,12 +166,6 @@ class InsufficientStockError(Exception):
         super().__init__(
             f"Insufficient stock for '{product_name}': requested {requested:,}, only {available:,} available."
         )
-
-
-def compute_line_total(quantity: int, unit_price: Decimal, discount_rate: Decimal) -> Decimal:
-    """Calculate line_total = quantity * unit_price * (1 - discount_rate) rounded to 2 decimals."""
-    subtotal = Decimal(quantity) * unit_price * (Decimal("1.00") - discount_rate)
-    return subtotal.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 
 
 def _filter_params(search: str = "", order_id: int = None, discounted_only: bool = False) -> dict:
@@ -282,11 +277,6 @@ def validate_order_item_form(form, require_product: bool = True):
     if len(item_notes) > 500:
         form_errors["item_notes"] = "Item notes must be at most 500 characters."
     data["item_notes"] = item_notes or None
-
-    if not form_errors:
-        data["line_total"] = compute_line_total(
-            data["quantity"], data["unit_price"], data["discount_rate"]
-        )
 
     return data, form_errors
 
@@ -482,10 +472,11 @@ def edit_order_item(item_id: int):
 
                     # trg_order_items_sync_total automatically recalculates orders.total_amount
                     cur.execute(UPDATE_ORDER_ITEM_SQL, data)
+                    line_total = cur.fetchone()["line_total"]
                     cur.execute(GET_ORDER_TOTAL_SQL, (order["order_id"],))
                     new_total = cur.fetchone()["total_amount"]
                 flash(
-                    f"Line item #{item_id} updated (line total: £{data['line_total']:,.2f}, "
+                    f"Line item #{item_id} updated (line total: £{line_total:,.2f}, "
                     f"order total auto-synced to £{new_total:,.2f}).",
                     "success",
                 )
