@@ -1,15 +1,21 @@
 """Products module: raw SQL queries and Flask routes for the products table."""
-from decimal import Decimal, InvalidOperation
 from math import ceil
 import os
 
 from flask import Blueprint, Response, abort, flash, redirect, render_template, request, url_for
 import psycopg2
-from psycopg2 import errors
+from psycopg2 import DataError, errors
 from werkzeug.utils import secure_filename
 
 from config import Config
 from db import execute_query, fetch_all, fetch_one
+from validation import (
+    INTEGER_MAX,
+    INVALID_VALUE_MESSAGE,
+    parse_decimal,
+    parse_id,
+    parse_integer,
+)
 
 products_bp = Blueprint("products", __name__, url_prefix="/products")
 
@@ -340,51 +346,47 @@ def validate_product_form(form, files=None, exclude_id: int = None, allow_stock_
         form_errors["product_name"] = "Product name must be at most 150 characters."
     data["product_name"] = product_name
 
-    category_id = _parse_optional_int(form.get("category_id"))
+    category_id = parse_id(form.get("category_id"))
     if category_id is None:
         form_errors["category_id"] = "Please select a valid category."
     data["category_id"] = category_id
 
-    supplier_id = _parse_optional_int(form.get("supplier_id"))
+    supplier_id = parse_id(form.get("supplier_id"))
     if supplier_id is None:
         form_errors["supplier_id"] = "Please select a valid supplier."
     data["supplier_id"] = supplier_id
 
     raw_price = (form.get("unit_price") or "").strip()
     try:
-        unit_price = Decimal(raw_price)
-        if unit_price < 0:
-            form_errors["unit_price"] = "Unit price cannot be negative."
-        else:
-            unit_price = unit_price.quantize(Decimal("0.01"))
-        data["unit_price"] = unit_price
-    except (InvalidOperation, ValueError):
-        form_errors["unit_price"] = "Enter a valid non-negative price (e.g. 9.99)."
+        data["unit_price"] = parse_decimal(raw_price, "Unit price")
+    except ValueError as exc:
+        form_errors["unit_price"] = str(exc)
         data["unit_price"] = raw_price
 
     raw_stock = (form.get("stock_quantity") or "").strip()
     try:
-        stock_quantity = int(raw_stock)
-        if stock_quantity < 0:
-            form_errors["stock_quantity"] = "Stock quantity cannot be negative."
-        data["stock_quantity"] = stock_quantity
-    except ValueError:
-        form_errors["stock_quantity"] = "Enter a valid non-negative whole number."
+        data["stock_quantity"] = parse_integer(raw_stock, "Stock quantity")
+    except ValueError as exc:
+        form_errors["stock_quantity"] = str(exc)
         data["stock_quantity"] = raw_stock
 
     if allow_stock_adjustment:
         raw_adjustment = (form.get("stock_adjustment") or "").strip()
         if raw_adjustment:
             try:
-                adjustment = int(raw_adjustment)
-            except ValueError:
-                form_errors["stock_adjustment"] = "Enter a whole number adjustment (e.g. 10 or -5)."
+                adjustment = parse_integer(raw_adjustment, "Stock adjustment", minimum=-INTEGER_MAX)
+            except ValueError as exc:
+                form_errors["stock_adjustment"] = str(exc)
             else:
                 if "stock_quantity" not in form_errors:
                     adjusted_stock = data["stock_quantity"] + adjustment
                     if adjusted_stock < 0:
                         form_errors["stock_adjustment"] = (
                             f"Adjustment ({adjustment:+d}) would make stock negative."
+                        )
+                    elif adjusted_stock > INTEGER_MAX:
+                        form_errors["stock_adjustment"] = (
+                            f"Adjustment ({adjustment:+d}) would raise stock above {INTEGER_MAX:,}."
                         )
                     else:
                         data["stock_quantity"] = adjusted_stock
@@ -415,25 +417,13 @@ def validate_product_form(form, files=None, exclude_id: int = None, allow_stock_
 PER_PAGE = 20
 
 
-def _parse_optional_int(value: str):
-    """Parse a positive integer query parameter, returning None if blank or invalid."""
-    raw = (value or "").strip()
-    if not raw:
-        return None
-    try:
-        parsed = int(raw)
-    except ValueError:
-        return None
-    return parsed if parsed > 0 else None
-
-
 @products_bp.route("/")
 def list_products():
     """Display paginated products with search, category, and supplier filters."""
     search = (request.args.get("q") or "").strip()
-    category_id = _parse_optional_int(request.args.get("category_id"))
-    supplier_id = _parse_optional_int(request.args.get("supplier_id"))
-    page = _parse_optional_int(request.args.get("page")) or 1
+    category_id = parse_id(request.args.get("category_id"))
+    supplier_id = parse_id(request.args.get("supplier_id"))
+    page = parse_id(request.args.get("page")) or 1
 
     total = count_products(search=search, category_id=category_id, supplier_id=supplier_id)
     total_pages = max(ceil(total / PER_PAGE), 1)
@@ -522,6 +512,8 @@ def create_product():
                 form_errors["stock_code"] = "Another product already uses this stock code."
             except errors.ForeignKeyViolation:
                 flash("Selected category or supplier no longer exists.", "danger")
+            except DataError:
+                flash(INVALID_VALUE_MESSAGE, "danger")
         return render_template(
             "products/form.html",
             product=request.form,
@@ -570,6 +562,8 @@ def edit_product(product_id: int):
                 form_errors["stock_code"] = "Another product already uses this stock code."
             except errors.ForeignKeyViolation:
                 flash("Selected category or supplier no longer exists.", "danger")
+            except DataError:
+                flash(INVALID_VALUE_MESSAGE, "danger")
             else:
                 flash(
                     f"Product #{product_id} ({data['product_name']}) updated "
@@ -616,18 +610,25 @@ def adjust_product_stock(product_id: int):
         flash(f"Product #{product_id} does not exist.", "warning")
         return redirect(redirect_target)
 
-    raw_delta = (request.form.get("delta") or "").strip()
     try:
-        delta = int(raw_delta)
-    except ValueError:
-        flash("Stock adjustment must be a whole number.", "danger")
+        delta = parse_integer(request.form.get("delta"), "Stock adjustment", minimum=-INTEGER_MAX)
+    except ValueError as exc:
+        flash(str(exc), "danger")
         return redirect(redirect_target)
 
     if delta == 0:
         flash("Stock adjustment was 0; no changes made.", "info")
         return redirect(redirect_target)
 
-    updated = execute_query(ADJUST_PRODUCT_STOCK_SQL, (delta, product_id, delta), returning=True)
+    try:
+        updated = execute_query(ADJUST_PRODUCT_STOCK_SQL, (delta, product_id, delta), returning=True)
+    except DataError:
+        flash(
+            f"Cannot adjust stock for {product['product_name']} by {delta:+d}: "
+            f"stock quantity cannot exceed {INTEGER_MAX:,}.",
+            "danger",
+        )
+        return redirect(redirect_target)
     if updated is None:
         flash(
             f"Cannot adjust stock for {product['product_name']} by {delta:+d}: "

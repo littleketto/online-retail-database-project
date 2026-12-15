@@ -1,14 +1,15 @@
 """Orders module: raw SQL queries and Flask routes for the orders table."""
 from datetime import datetime
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal
 from math import ceil
 import re
 
 from flask import Blueprint, abort, flash, redirect, render_template, request, url_for
-from psycopg2 import errors
+from psycopg2 import DataError, errors
 
 from db import execute_query, fetch_all, fetch_one, transaction
 from routes.order_items import INCREMENT_PRODUCT_STOCK_SQL, LOCK_ORDER_SQL
+from validation import INTEGER_MAX, INVALID_VALUE_MESSAGE, parse_decimal, parse_id
 
 orders_bp = Blueprint("orders", __name__, url_prefix="/orders")
 
@@ -123,6 +124,12 @@ CLOSE_ORDER_PAYMENTS_SQL = (
 
 NON_DELETABLE_STATUSES =("Shipped", "Delivered")
 
+# Restoring stock is the only step of cancelling or deleting an order that can overflow a column.
+STOCK_OVERFLOW_MESSAGE = (
+    "Nothing was changed: returning the items would raise a product's stock "
+    f"above {INTEGER_MAX:,}."
+)
+
 
 def _filter_params(search: str, status: str) -> dict:
     """Build parameters for ORDER_FILTER, escaping LIKE wildcards typed by the user."""
@@ -232,7 +239,6 @@ def _cancel_order(cur, order: dict) -> tuple:
 # ---------------------------------------------------------------------------
 
 INVOICE_PATTERN = re.compile(r"^[A-Z0-9-]{1,20}$")
-MAX_TOTAL_AMOUNT = Decimal("99999999.99")  # NUMERIC(10, 2)
 
 
 def generate_invoice_no() -> str:
@@ -244,12 +250,12 @@ def validate_order_form(form):
     """Clean and validate the new-order form. Returns (data, errors)."""
     data, form_errors = {}, {}
 
-    customer_id = (form.get("customer_id") or "").strip()
-    if not customer_id.isdigit():
+    customer_id = parse_id(form.get("customer_id"))
+    if customer_id is None:
         form_errors["customer_id"] = "Select a customer."
-    elif fetch_one(CUSTOMER_EXISTS_SQL, (int(customer_id),)) is None:
+    elif fetch_one(CUSTOMER_EXISTS_SQL, (customer_id,)) is None:
         form_errors["customer_id"] = "The selected customer does not exist."
-    data["customer_id"] = int(customer_id) if customer_id.isdigit() else None
+    data["customer_id"] = customer_id
 
     invoice_no = (form.get("invoice_no") or "").strip().upper() or generate_invoice_no()
     if not INVOICE_PATTERN.match(invoice_no):
@@ -281,11 +287,9 @@ def validate_order_form(form):
 
     total_amount = (form.get("total_amount") or "0").strip()
     try:
-        data["total_amount"] = Decimal(total_amount).quantize(Decimal("0.01"))
-        if data["total_amount"] < 0 or data["total_amount"] > MAX_TOTAL_AMOUNT:
-            form_errors["total_amount"] = "Total must be between 0 and 99,999,999.99."
-    except InvalidOperation:
-        form_errors["total_amount"] = "Enter a valid amount."
+        data["total_amount"] = parse_decimal(total_amount, "Total amount")
+    except ValueError as exc:
+        form_errors["total_amount"] = str(exc)
         data["total_amount"] = total_amount
 
     return data, form_errors
@@ -326,17 +330,22 @@ def list_orders():
 def create_order():
     """New order form with a customer dropdown."""
     form_data, form_errors = {}, {}
+    status_code = 200
     if request.method == "POST":
+        status_code = 400  # unless the order is saved, which redirects
         form_data, form_errors = validate_order_form(request.form)
         if not form_errors:
             try:
                 created = execute_query(INSERT_ORDER_SQL, form_data, returning=True)
             except errors.UniqueViolation:
                 form_errors["invoice_no"] = f"Invoice {form_data['invoice_no']} already exists."
+            except DataError:
+                flash(INVALID_VALUE_MESSAGE, "danger")
             else:
                 flash(f"Order {form_data['invoice_no']} (#{created['order_id']}) was created.", "success")
                 return redirect(url_for("orders.list_orders"))
-        flash("Please fix the highlighted fields.", "danger")
+        if form_errors:
+            flash("Please fix the highlighted fields.", "danger")
     else:
         # Allow /orders/new?customer_id=12346 to preselect a customer
         form_data["customer_id"] = request.args.get("customer_id", type=int)
@@ -348,7 +357,7 @@ def create_order():
         customers=fetch_all(CUSTOMER_OPTIONS_SQL),
         statuses=ORDER_STATUSES,
         payment_methods=PAYMENT_METHODS,
-    )
+    ), status_code
 
 
 ALLOWED_STATUS_TRANSITIONS = {
@@ -363,30 +372,35 @@ ALLOWED_STATUS_TRANSITIONS = {
 @orders_bp.route("/<int:order_id>/status", methods=["GET", "POST"])
 def update_order_status(order_id: int):
     """Change an order's status with a radio button selector and lifecycle transition guard."""
+    status_code = 200
     if request.method == "POST":
         new_status = request.form.get("order_status", "")
         if new_status not in ORDER_STATUSES:
             flash("Select a valid status.", "danger")
         else:
-            with transaction() as cur:
-                order = _lock_order(cur, order_id)
-                if order is None:
-                    abort(404)
-                current_status = order["order_status"]
-                if new_status == "Cancelled":
-                    message, category = _cancel_order(cur, order)
-                elif new_status == current_status:
-                    message, category = f"Order {order['invoice_no']} is already {new_status}.", "info"
-                elif new_status not in ALLOWED_STATUS_TRANSITIONS.get(current_status, ()):
-                    message = (
-                        f"Invalid status transition: {current_status} orders cannot be "
-                        f"changed to {new_status}."
-                    )
-                    category = "danger"
-                else:
-                    _set_status(cur, order_id, new_status)
-                    message = f"Order {order['invoice_no']} changed from {current_status} to {new_status}."
-                    category = "success"
+            try:
+                with transaction() as cur:
+                    order = _lock_order(cur, order_id)
+                    if order is None:
+                        abort(404)
+                    current_status = order["order_status"]
+                    if new_status == "Cancelled":
+                        message, category = _cancel_order(cur, order)
+                    elif new_status == current_status:
+                        message, category = f"Order {order['invoice_no']} is already {new_status}.", "info"
+                    elif new_status not in ALLOWED_STATUS_TRANSITIONS.get(current_status, ()):
+                        message = (
+                            f"Invalid status transition: {current_status} orders cannot be "
+                            f"changed to {new_status}."
+                        )
+                        category = "danger"
+                    else:
+                        _set_status(cur, order_id, new_status)
+                        message = f"Order {order['invoice_no']} changed from {current_status} to {new_status}."
+                        category = "success"
+            except DataError:
+                message, category = STOCK_OVERFLOW_MESSAGE, "danger"
+                status_code = 400
             flash(message, category)
             if category != "danger":
                 return redirect(url_for("orders.list_orders"))
@@ -402,19 +416,22 @@ def update_order_status(order_id: int):
         item_count=len(get_order_items(order_id)),
         statuses=ORDER_STATUSES,
         allowed_next=ALLOWED_STATUS_TRANSITIONS.get(order["order_status"], ()),
-    )
+    ), status_code
 
 
 @orders_bp.route("/<int:order_id>/cancel", methods=["POST"])
 def cancel_order(order_id: int):
     """Cancel an order and restore its stock unless it was already shipped, delivered, or cancelled."""
-    with transaction() as cur:
-        order = _lock_order(cur, order_id)
-        if order is None:
-            flash(f"Order #{order_id} does not exist.", "warning")
-            return redirect(url_for("orders.list_orders"))
+    try:
+        with transaction() as cur:
+            order = _lock_order(cur, order_id)
+            if order is None:
+                flash(f"Order #{order_id} does not exist.", "warning")
+                return redirect(url_for("orders.list_orders"))
 
-        message, category = _cancel_order(cur, order)
+            message, category = _cancel_order(cur, order)
+    except DataError:
+        message, category = STOCK_OVERFLOW_MESSAGE, "danger"
 
     flash(message, category)
     return redirect(url_for("orders.list_orders"))
@@ -450,6 +467,8 @@ def delete_order(order_id: int):
             "To stop an open order, cancel it instead.",
             "danger",
         )
+    except DataError:
+        flash(STOCK_OVERFLOW_MESSAGE, "danger")
     else:
         flash(f"Order {order['invoice_no']} (#{order_id}) was deleted.", "success")
     return redirect(url_for("orders.list_orders"))

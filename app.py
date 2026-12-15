@@ -1,6 +1,6 @@
 import atexit
 
-from flask import Flask, jsonify, render_template
+from flask import Flask, abort, jsonify, render_template, request
 
 from config import Config
 from db import close_pool
@@ -40,8 +40,23 @@ def register_blueprints(app: Flask) -> None:
                 raise
 
 
+def reject_nul_characters() -> None:
+    """Answer 400 to NUL characters, which PostgreSQL text cannot store or compare.
+
+    Browsers never send them, so no route has to handle them itself.
+    """
+    for values in (request.args, request.form):
+        for key, items in values.lists():
+            if any("\x00" in text for text in (key, *items)):
+                abort(400)
+
+
 def register_error_handlers(app: Flask) -> None:
     """Serve error pages that reveal nothing about the code or the server."""
+
+    @app.errorhandler(400)
+    def bad_request(error):
+        return render_template("errors/400.html"), 400
 
     @app.errorhandler(404)
     def not_found(error):
@@ -60,6 +75,8 @@ def create_app(config_class=Config) -> Flask:
 
     atexit.register(close_pool)
 
+    # Registered first, so it runs before the login check of the auth blueprint.
+    app.before_request(reject_nul_characters)
     register_blueprints(app)
     register_error_handlers(app)
 

@@ -1,11 +1,12 @@
 """Categories module: raw SQL queries and Flask routes for the categories table."""
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal
 from itertools import groupby
 
 from flask import Blueprint, abort, flash, redirect, render_template, request, url_for
-from psycopg2 import errors
+from psycopg2 import DataError, errors
 
 from db import execute_query, fetch_all, fetch_one
+from validation import INVALID_VALUE_MESSAGE, parse_decimal, parse_integer
 
 categories_bp = Blueprint("categories", __name__, url_prefix="/categories")
 
@@ -176,12 +177,9 @@ def validate_category_form(form, exclude_id: int = None, include_is_active: bool
         data["tax_rate"] = DEFAULT_TAX_RATE
     else:
         try:
-            tax_rate = Decimal(raw_tax_rate).quantize(Decimal("0.01"))
-            if tax_rate < Decimal("0.00") or tax_rate > MAX_TAX_RATE:
-                form_errors["tax_rate"] = "Tax rate must be between 0.00 and 1.00 (e.g. 0.18 for 18%)."
-            data["tax_rate"] = tax_rate
-        except InvalidOperation:
-            form_errors["tax_rate"] = "Enter a valid decimal tax rate (e.g. 0.18)."
+            data["tax_rate"] = parse_decimal(raw_tax_rate, "Tax rate", MAX_TAX_RATE)
+        except ValueError as exc:
+            form_errors["tax_rate"] = str(exc)
             data["tax_rate"] = raw_tax_rate
 
     raw_display_order = (form.get("display_order") or "").strip()
@@ -189,12 +187,11 @@ def validate_category_form(form, exclude_id: int = None, include_is_active: bool
         data["display_order"] = 0
     else:
         try:
-            display_order = int(raw_display_order)
-            if display_order < 0 or display_order > MAX_DISPLAY_ORDER:
-                form_errors["display_order"] = f"Display order must be between 0 and {MAX_DISPLAY_ORDER}."
-            data["display_order"] = display_order
-        except ValueError:
-            form_errors["display_order"] = "Display order must be a whole number."
+            data["display_order"] = parse_integer(
+                raw_display_order, "Display order", maximum=MAX_DISPLAY_ORDER
+            )
+        except ValueError as exc:
+            form_errors["display_order"] = str(exc)
             data["display_order"] = raw_display_order
 
     data["is_active"] = bool(form.get("is_active")) if include_is_active else True
@@ -244,28 +241,33 @@ def create_category():
     """Show the category creation form and insert a new category after validation."""
     form_data = {"tax_rate": DEFAULT_TAX_RATE, "display_order": 0}
     form_errors = {}
+    status_code = 200
 
     if request.method == "POST":
+        status_code = 400  # unless the category is saved, which redirects
         form_data, form_errors = validate_category_form(request.form)
         if not form_errors:
             try:
                 created = execute_query(INSERT_CATEGORY_SQL, form_data, returning=True)
             except errors.UniqueViolation:
                 form_errors["category_name"] = "Another category already uses this name."
+            except DataError:
+                flash(INVALID_VALUE_MESSAGE, "danger")
             else:
                 flash(
                     f"Category '{form_data['category_name']}' (#{created['category_id']}) was created.",
                     "success",
                 )
                 return redirect(url_for("categories.list_categories"))
-        flash("Please fix the highlighted fields.", "danger")
+        if form_errors:
+            flash("Please fix the highlighted fields.", "danger")
 
     return render_template(
         "categories/form.html",
         category=form_data,
         errors=form_errors,
         departments=department_summary(),
-    )
+    ), status_code
 
 
 @categories_bp.route("/<int:category_id>/edit", methods=["GET", "POST"])
@@ -276,7 +278,9 @@ def edit_category(category_id: int):
         abort(404)
 
     form_data, form_errors = category, {}
+    status_code = 200
     if request.method == "POST":
+        status_code = 400  # unless the category is saved, which redirects
         form_data, form_errors = validate_category_form(
             request.form,
             exclude_id=category_id,
@@ -288,13 +292,16 @@ def edit_category(category_id: int):
                 execute_query(UPDATE_CATEGORY_SQL, form_data)
             except errors.UniqueViolation:
                 form_errors["category_name"] = "Another category already uses this name."
+            except DataError:
+                flash(INVALID_VALUE_MESSAGE, "danger")
             else:
                 flash(
                     f"Category '{form_data['category_name']}' (#{category_id}) was updated.",
                     "success",
                 )
                 return redirect(url_for("categories.list_categories"))
-        flash("Please fix the highlighted fields.", "danger")
+        if form_errors:
+            flash("Please fix the highlighted fields.", "danger")
 
     return render_template(
         "categories/form.html",
@@ -302,7 +309,7 @@ def edit_category(category_id: int):
         errors=form_errors,
         departments=department_summary(),
         category_id=category_id,
-    )
+    ), status_code
 
 
 @categories_bp.route("/<int:category_id>/delete", methods=["POST"])

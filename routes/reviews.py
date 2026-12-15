@@ -2,9 +2,10 @@
 from math import ceil
 
 from flask import Blueprint, abort, flash, redirect, render_template, request, url_for
-from psycopg2 import errors
+from psycopg2 import DataError, errors
 
 from db import execute_query, fetch_all, fetch_one
+from validation import INVALID_VALUE_MESSAGE, parse_id
 
 reviews_bp = Blueprint("reviews", __name__, url_prefix="/reviews")
 
@@ -204,45 +205,28 @@ def list_customer_options() -> list:
 # Routes
 # ---------------------------------------------------------------------------
 
-def _parse_optional_int(value: str):
-    """Parse a positive integer query/form parameter, returning None if blank or invalid."""
-    raw = (value or "").strip()
-    if not raw:
-        return None
-    try:
-        parsed = int(raw)
-    except ValueError:
-        return None
-    return parsed if parsed > 0 else None
-
-
 def validate_review_form(form):
     """Clean and validate submitted review fields. Returns (data, errors)."""
     data, form_errors = {}, {}
 
-    product_id = _parse_optional_int(form.get("product_id"))
+    product_id = parse_id(form.get("product_id"))
     if product_id is None:
         form_errors["product_id"] = "Select a product."
     elif fetch_one(PRODUCT_EXISTS_SQL, (product_id,)) is None:
         form_errors["product_id"] = "The selected product does not exist."
     data["product_id"] = product_id
 
-    customer_id = _parse_optional_int(form.get("customer_id"))
+    customer_id = parse_id(form.get("customer_id"))
     if customer_id is None:
         form_errors["customer_id"] = "Select a customer."
     elif fetch_one(CUSTOMER_EXISTS_SQL, (customer_id,)) is None:
         form_errors["customer_id"] = "The selected customer does not exist."
     data["customer_id"] = customer_id
 
-    raw_rating = (form.get("rating") or "").strip()
-    try:
-        rating = int(raw_rating)
-        if rating not in VALID_RATINGS:
-            form_errors["rating"] = "Select a star rating between 1 and 5."
-        data["rating"] = rating
-    except ValueError:
+    rating = parse_id(form.get("rating"))
+    if rating not in VALID_RATINGS:
         form_errors["rating"] = "Select a star rating between 1 and 5."
-        data["rating"] = None
+    data["rating"] = rating
 
     review_title = (form.get("review_title") or "").strip()
     if not review_title:
@@ -267,13 +251,13 @@ def validate_review_form(form):
 def list_reviews():
     """Paginated product reviews table with star rating badges and filters."""
     search = request.args.get("q", "").strip()
-    rating = _parse_optional_int(request.args.get("rating"))
+    rating = parse_id(request.args.get("rating"))
     if rating not in VALID_RATINGS:
         rating = None
     approval = request.args.get("approval", "").strip()
     if approval not in ("approved", "hidden"):
         approval = ""
-    product_id = _parse_optional_int(request.args.get("product_id"))
+    product_id = parse_id(request.args.get("product_id"))
 
     total = count_reviews(search=search, rating=rating, approval=approval, product_id=product_id)
     total_pages = max(1, ceil(total / REVIEWS_PER_PAGE))
@@ -320,6 +304,8 @@ def create_review():
                 flash("Selected product or customer no longer exists.", "danger")
             except errors.UniqueViolation:
                 flash(DUPLICATE_REVIEW_MESSAGE, "danger")
+            except DataError:
+                flash(INVALID_VALUE_MESSAGE, "danger")
             else:
                 flash(
                     f"Review #{created['review_id']} ({data['rating']}/5 stars) submitted.",
@@ -368,6 +354,8 @@ def edit_review(review_id: int):
                 flash("Selected product or customer no longer exists.", "danger")
             except errors.UniqueViolation:
                 flash(DUPLICATE_REVIEW_MESSAGE, "danger")
+            except DataError:
+                flash(INVALID_VALUE_MESSAGE, "danger")
             else:
                 flash(f"Review #{review_id} was updated.", "success")
                 return redirect(url_for("reviews.list_reviews"))
@@ -430,7 +418,7 @@ def bulk_review_approval():
     review_ids = []
     seen = set()
     for raw_id in request.form.getlist("review_ids"):
-        parsed = _parse_optional_int(raw_id)
+        parsed = parse_id(raw_id)
         if parsed is not None and parsed not in seen:
             seen.add(parsed)
             review_ids.append(parsed)

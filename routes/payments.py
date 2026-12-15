@@ -1,14 +1,15 @@
 # Owner: Emirhan Ulu (ulue23)
 """Payments module: raw SQL queries and Flask routes for the payments table."""
 from datetime import datetime
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal
 from math import ceil
 
 from flask import Blueprint, abort, flash, redirect, render_template, request, url_for
-from psycopg2 import errors
+from psycopg2 import DataError, errors
 
 from db import execute_query, fetch_all, fetch_one, transaction
 from routes.auth import login_required
+from validation import INVALID_VALUE_MESSAGE, parse_decimal, parse_id
 
 payments_bp = Blueprint("payments", __name__, url_prefix="/payments")
 
@@ -279,8 +280,8 @@ def validate_payment_form(form, exclude_id: int = None):
     """Clean and validate submitted payment fields. Returns (data, errors)."""
     data, form_errors = {}, {}
 
-    order_id = _parse_positive_int(form.get("order_id"), default=0)
-    if order_id <= 0:
+    order_id = parse_id(form.get("order_id"))
+    if order_id is None:
         form_errors["order_id"] = "Please select a valid order."
     data["order_id"] = order_id
 
@@ -298,14 +299,9 @@ def validate_payment_form(form, exclude_id: int = None):
 
     raw_amount = (form.get("amount") or "").strip()
     try:
-        amount = Decimal(raw_amount)
-        if amount < 0:
-            form_errors["amount"] = "Payment amount cannot be negative."
-        else:
-            amount = amount.quantize(Decimal("0.01"))
-        data["amount"] = amount
-    except (InvalidOperation, ValueError):
-        form_errors["amount"] = "Enter a valid non-negative payment amount."
+        data["amount"] = parse_decimal(raw_amount, "Payment amount")
+    except ValueError as exc:
+        form_errors["amount"] = str(exc)
         data["amount"] = raw_amount
 
     # The form does not send a currency; refuse another one instead of silently relabelling it.
@@ -338,15 +334,6 @@ def validate_payment_form(form, exclude_id: int = None):
 PER_PAGE = 20
 
 
-def _parse_positive_int(value: str, default: int = 1) -> int:
-    """Parse a positive integer query parameter, falling back to default."""
-    try:
-        parsed = int((value or "").strip())
-    except ValueError:
-        return default
-    return parsed if parsed > 0 else default
-
-
 @payments_bp.route("/")
 def list_payments():
     """Display paginated payments with status summary, status tabs, and search."""
@@ -354,7 +341,7 @@ def list_payments():
     status = (request.args.get("status") or "").strip()
     if status not in PAYMENT_STATUSES:
         status = ""
-    page = _parse_positive_int(request.args.get("page"), default=1)
+    page = parse_id(request.args.get("page")) or 1
 
     total = count_payments(search=search, status=status)
     total_pages = max(ceil(total / PER_PAGE), 1)
@@ -404,6 +391,8 @@ def create_payment():
                 form_errors[exc.field] = str(exc)
             except errors.UniqueViolation:
                 form_errors["transaction_ref"] = "Another payment already uses this transaction reference."
+            except DataError:
+                flash(INVALID_VALUE_MESSAGE, "danger")
         return render_template(
             "payments/form.html",
             payment=request.form,
@@ -447,6 +436,8 @@ def edit_payment(payment_id: int):
                 form_errors[exc.field] = str(exc)
             except errors.UniqueViolation:
                 form_errors["transaction_ref"] = "Another payment already uses this transaction reference."
+            except DataError:
+                flash(INVALID_VALUE_MESSAGE, "danger")
         return render_template(
             "payments/form.html",
             payment_id=payment_id,

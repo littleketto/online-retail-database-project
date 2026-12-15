@@ -3,9 +3,10 @@ import re
 from math import ceil
 
 from flask import Blueprint, abort, flash, redirect, render_template, request, url_for
-from psycopg2 import errors
+from psycopg2 import DataError, errors
 
 from db import execute_query, fetch_all, fetch_one
+from validation import INVALID_VALUE_MESSAGE
 
 customers_bp = Blueprint("customers", __name__, url_prefix="/customers")
 
@@ -180,6 +181,8 @@ def validate_customer_form(form, exclude_id=None):
     data, form_errors = {}, {}
     for field, (label, max_length, required) in CUSTOMER_FIELDS.items():
         value = (form.get(field) or "").strip()
+        if field == "email":
+            value = value.lower()  # before the length check: lowercasing "İ" adds a character
         if required and not value:
             form_errors[field] = f"{label} is required."
         elif len(value) > max_length:
@@ -187,7 +190,6 @@ def validate_customer_form(form, exclude_id=None):
         data[field] = value or None
 
     if data["email"] and "email" not in form_errors:
-        data["email"] = data["email"].lower()
         if not EMAIL_PATTERN.match(data["email"]):
             form_errors["email"] = "Enter a valid email address."
         elif fetch_one(EMAIL_TAKEN_SQL, {"email": data["email"], "exclude_id": exclude_id or 0}):
@@ -231,6 +233,7 @@ def list_customers():
 def create_customer():
     """Show the new-customer form and insert the customer after validation."""
     form_data, form_errors = {}, {}
+    status_code = 200
     if request.method == "POST":
         form_data, form_errors = validate_customer_form(request.form)
         if not form_errors:
@@ -238,15 +241,20 @@ def create_customer():
                 created = execute_query(INSERT_CUSTOMER_SQL, form_data, returning=True)
             except errors.UniqueViolation:
                 form_errors["email"] = DUPLICATE_EMAIL_MESSAGE
+            except DataError:
+                flash(INVALID_VALUE_MESSAGE, "danger")
+                status_code = 400
             else:
                 flash(f"Customer #{created['customer_id']} was created.", "success")
                 return redirect(url_for("customers.list_customers"))
         if form_errors.get("email") == DUPLICATE_EMAIL_MESSAGE:
             flash(DUPLICATE_EMAIL_MESSAGE, "danger")
-        else:
+        elif form_errors:
             flash("Please fix the highlighted fields.", "danger")
 
-    return render_template("customers/form.html", customer=form_data, errors=form_errors)
+    return render_template(
+        "customers/form.html", customer=form_data, errors=form_errors
+    ), status_code
 
 
 @customers_bp.route("/<int:customer_id>/edit", methods=["GET", "POST"])
@@ -257,6 +265,7 @@ def edit_customer(customer_id: int):
         abort(404)
 
     form_data, form_errors = customer, {}
+    status_code = 200
     if request.method == "POST":
         form_data, form_errors = validate_customer_form(request.form, exclude_id=customer_id)
         if not form_errors:
@@ -265,17 +274,20 @@ def edit_customer(customer_id: int):
                 execute_query(UPDATE_CUSTOMER_SQL, form_data)
             except errors.UniqueViolation:
                 form_errors["email"] = DUPLICATE_EMAIL_MESSAGE
+            except DataError:
+                flash(INVALID_VALUE_MESSAGE, "danger")
+                status_code = 400
             else:
                 flash(f"Customer #{customer_id} was updated.", "success")
                 return redirect(url_for("customers.list_customers"))
         if form_errors.get("email") == DUPLICATE_EMAIL_MESSAGE:
             flash(DUPLICATE_EMAIL_MESSAGE, "danger")
-        else:
+        elif form_errors:
             flash("Please fix the highlighted fields.", "danger")
 
     return render_template(
         "customers/form.html", customer=form_data, errors=form_errors, customer_id=customer_id
-    )
+    ), status_code
 
 
 @customers_bp.route("/<int:customer_id>/delete", methods=["POST"])

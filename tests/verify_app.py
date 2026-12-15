@@ -44,7 +44,19 @@ import db
 import seed_data
 from app import create_app
 from config import Config
-from routes import auth, customers, export, order_items, orders, payments, products, reviews
+from routes import (
+    auth,
+    categories,
+    customers,
+    export,
+    order_items,
+    orders,
+    payments,
+    products,
+    reviews,
+    shipments,
+    suppliers,
+)
 
 MAIN_ENTITIES = (
     "customers",
@@ -2161,6 +2173,232 @@ def check_single_currency(app) -> list:
     return errors
 
 
+def check_invalid_input() -> list:
+    """O5: verify values PostgreSQL cannot store are refused with a message, not with a 500."""
+    errors = []
+    # A separate app: with TESTING an unhandled exception would end this script instead of
+    # becoming the 500 response that these checks look for.
+    app = create_app()
+    app.config.update(TESTING=False, DEBUG=False)
+    users = FakeUsersTable()
+    client = app.test_client()
+    open_session(client, users.add("input_admin", "admin"))
+    overflow = psycopg2.errors.NumericValueOutOfRange("value out of range")
+
+    row = {
+        "id": 1, "product_id": 7, "supplier_id": 7, "category_id": 7, "customer_id": 7,
+        "order_id": 7, "shipment_id": 7, "review_id": 7, "product_name": "Mug", "stock_quantity": 5,
+    }
+
+    def fetch_one(query, params=None):
+        """Every referenced record exists and every unique value is still free."""
+        return None if query.startswith("SELECT 1 AS taken") else dict(row)
+
+    def post(module, url, form, **patches):
+        """Post the form; return the status and the mock that stands for the database write."""
+        write = Mock(return_value=dict(row))
+        fakes = {
+            "fetch_one": fetch_one,
+            "fetch_all": Mock(return_value=[]),
+            "save_payment" if module is payments else "execute_query": write,
+            **patches,
+        }
+        with patch.multiple(module, **fakes):
+            return client.post(url, data=form).status_code, write
+
+    product = {
+        "stock_code": "MUG", "product_name": "Mug", "category_id": "1", "supplier_id": "1",
+        "unit_price": "2.50", "stock_quantity": "5",
+    }
+    supplier = {
+        "company_name": "Acme", "contact_name": "A", "contact_email": "a@example.com",
+        "country": "Nowhere", "lead_time_days": "7",
+    }
+    shipment = {
+        "order_id": "1", "carrier_name": "DHL", "tracking_number": "T1",
+        "shipping_cost": "5.00", "shipping_date": "2026-01-10",
+    }
+    order = {
+        "customer_id": "1", "invoice_no": "INV-1", "payment_method": "PayPal",
+        "shipping_address": "Nowhere", "total_amount": "0",
+    }
+    payment = {"order_id": "1", "transaction_ref": "TXN-O5", "amount": "10.00"}
+    review = {
+        "product_id": "1", "customer_id": "1", "rating": "5",
+        "review_title": "Good", "review_text": "Good",
+    }
+    category = {
+        "category_name": "Mugs", "department": "Home", "tax_rate": "0.18", "display_order": "0",
+    }
+    customer = {
+        "first_name": "A", "last_name": "B", "email": "a@example.com", "country": "Nowhere",
+    }
+
+    max_id = ("2147483647", "2147483648")
+    max_money = ("99999999.99", "100000000")
+    # (module, URL, valid form, {field: (largest accepted value, smallest value that is too large)})
+    forms = (
+        (products, "/products/new", product, {
+            "unit_price": max_money, "stock_quantity": max_id,
+            "category_id": max_id, "supplier_id": max_id,
+        }),
+        (products, "/products/7/edit", product, {
+            "unit_price": max_money, "stock_adjustment": ("2147483642", "2147483643"),
+        }),
+        (suppliers, "/suppliers/new", supplier, {"lead_time_days": max_id}),
+        (shipments, "/shipments/new", shipment, {
+            "shipping_cost": ("999999.99", "1000000"), "order_id": max_id,
+        }),
+        (orders, "/orders/new", order, {"total_amount": max_money, "customer_id": max_id}),
+        (payments, "/payments/new", payment, {"amount": max_money, "order_id": max_id}),
+        (reviews, "/reviews/new", review, {
+            "rating": ("5", "6"), "product_id": max_id, "customer_id": max_id,
+        }),
+        (categories, "/categories/new", category, {
+            "tax_rate": ("1", "1.01"), "display_order": ("9999", "10000"),
+        }),
+        (customers, "/customers/new", customer, {}),
+    )
+    garbage = ("²", "٣", "1_0", "NaN", "sNaN", "Infinity", "-1e999999999999999999999", "9" * 5000)
+
+    with users.patched():
+        for module, url, form, limits in forms:
+            for field, (largest, too_large) in limits.items():
+                status, write = post(module, url, {**form, field: largest})
+                if status != 302 or not write.called:
+                    errors.append(f"POST {url} rejected {field}={largest} ({status}).")
+                for value in (too_large, *garbage):
+                    status, write = post(module, url, {**form, field: value})
+                    if status != 400 or write.called:
+                        errors.append(f"POST {url}: {field}={value[:30]!r} gave {status}, not 400.")
+
+            # Whatever the validation misses must not become a 500 either.
+            write = "save_payment" if module is payments else "execute_query"
+            status, _ = post(module, url, form, **{write: Mock(side_effect=overflow)})
+            if status != 400:
+                errors.append(f"POST {url}: a DataError gave {status}, not 400.")
+
+        # Lowercasing "İ" makes the address longer than the column.
+        email = "İ" * 100 + "@example.com"
+        status, write = post(customers, "/customers/new", {**customer, "email": email})
+        if status == 500 or write.called:
+            errors.append("An email that is too long in lowercase was not rejected.")
+
+        # Inline stock adjustment, which always returns to the list
+        for delta in ("²", "2147483648", "NaN"):
+            status, write = post(products, "/products/7/stock", {"delta": delta})
+            if status != 302 or write.called:
+                errors.append(f"Stock adjustment {delta!r} was not rejected ({status}).")
+        status, _ = post(
+            products, "/products/7/stock", {"delta": "2147483647"},
+            execute_query=Mock(side_effect=overflow),
+        )
+        if status != 302:
+            errors.append(f"A stock adjustment beyond the column limit gave {status}.")
+
+        # Line items: valid fields can still overflow the derived totals.
+        class OverflowingStockDb(FakeStockDb):
+            def execute(self, query, params=None):
+                if query in (order_items.INSERT_ORDER_ITEM_SQL, order_items.UPDATE_ORDER_ITEM_SQL):
+                    raise overflow
+                super().execute(query, params)
+
+        item = {"product_id": "7", "quantity": "20", "unit_price": "2.50", "discount_rate": "0"}
+        page_item = {
+            "item_id": 1, "order_id": 1, "product_id": 7, "quantity": 10, "stock_quantity": 100,
+            "unit_price": Decimal("2.50"), "discount_rate": Decimal("0.00"), "item_notes": None,
+            "invoice_no": "INV-1", "order_status": "Pending", "product_name": "Mug",
+            "stock_code": "MUG",
+        }
+
+        def post_item(url, stock_db, **fields):
+            with patch.multiple(
+                order_items,
+                transaction=stock_db.transaction,
+                get_order_item=Mock(return_value=page_item),
+            ):
+                return client.post(url, data={**item, **fields}).status_code
+
+        for field, (largest, too_large) in {
+            "quantity": ("110", "2147483648"),  # 10 on the item and 100 in stock
+            "unit_price": max_money,
+            "discount_rate": ("1", "1.01"),
+        }.items():
+            status = post_item("/order_items/1/edit", FakeStockDb(), **{field: largest})
+            if status != 302:
+                errors.append(f"Line item {field}={largest} was rejected ({status}).")
+            for value in (too_large, *garbage):
+                status = post_item("/order_items/1/edit", FakeStockDb(), **{field: value})
+                if status != 400:
+                    errors.append(f"Line item {field}={value[:30]!r} gave {status}, not 400.")
+        for url, expected in (("/order_items/1/edit", 400), ("/order_items/order/1/add", 302)):
+            stock_db = OverflowingStockDb()
+            status = post_item(url, stock_db)
+            if (status, stock_db.stock) != (expected, 100):
+                errors.append(f"{url}: an overflowing total gave {status}, stock {stock_db.stock}.")
+
+        # Cancelling and deleting return stock, which can overflow as well.
+        page_order = {
+            "order_id": 1, "customer_id": 1, "invoice_no": "INV-1", "order_status": "Pending",
+            "order_date": datetime(2026, 1, 1), "payment_method": "PayPal",
+            "total_amount": Decimal("1.00"), "first_name": "A", "last_name": "B",
+        }
+        for url, form, expected in (
+            ("/orders/1/cancel", {}, 302),
+            ("/orders/1/delete", {}, 302),
+            ("/orders/1/status", {"order_status": "Cancelled"}, 400),
+        ):
+            order_db = FakeOrderDb()
+            with patch.multiple(
+                orders,
+                transaction=order_db.transaction,
+                _restore_stock=Mock(side_effect=overflow),
+                get_order=Mock(return_value=page_order),
+                get_order_items=Mock(return_value=[]),
+            ):
+                status = client.post(url, data=form).status_code
+            if (status, order_db.status) != (expected, "Pending"):
+                errors.append(f"{url}: a stock overflow gave {status}, order {order_db.status}.")
+
+        # NUL characters must be refused before any query runs.
+        with patch.object(db, "get_connection", side_effect=AssertionError("Query executed")):
+            urls = [f"/{entity}/?q=a%00b" for entity in MAIN_ENTITIES]
+            urls += [
+                "/search/?q=a%00b",
+                "/suppliers/?country=%00",
+                "/categories/?department=%00",
+                "/audit/?table_name=%00",
+                "/export/customers.csv?q=%00",
+            ]
+            for url in urls:
+                resp = client.get(url)
+                if resp.status_code != 400 or b"Invalid Request" not in resp.data:
+                    errors.append(f"GET {url} gave {resp.status_code}, not 400.")
+            for url, form in (
+                ("/products/new", {**product, "product_name": "a\x00b"}),
+                ("/login", {"username": "a\x00b", "password": "x"}),
+                ("/register", {"username": "alice", "email": "a\x00@example.com"}),
+            ):
+                status = app.test_client().post(url, data=form).status_code
+                if status != 400:
+                    errors.append(f"POST {url} with a NUL character gave {status}, not 400.")
+
+        # Non-ASCII credentials
+        password = "şifre-ğüı-parola"
+        users.add("staff_tr", "staff", password)
+        for name, secret, expected in (
+            ("yönetici", "admin123", 401),
+            ("yönetici", password, 401),
+            ("staff_tr", "yanlış-şifre", 401),
+            ("staff_tr", password, 302),
+        ):
+            resp = app.test_client().post("/login", data={"username": name, "password": secret})
+            if resp.status_code != expected:
+                errors.append(f"Login as {name!r} gave {resp.status_code}, not {expected}.")
+
+    return errors
+
+
 def check_live_db_endpoints(app) -> tuple:
     """Optionally test live GET endpoints if PostgreSQL is reachable."""
     try:
@@ -2226,102 +2464,107 @@ def main() -> int:
 
     all_errors = []
 
-    print("[1/20]Checking blueprint and CRUD route registration...")
+    print("[1/21]Checking blueprint and CRUD route registration...")
     bp_errors = check_blueprints_and_routes(app)
     all_errors.extend(bp_errors)
     print("  PASS" if not bp_errors else f"  FAIL ({len(bp_errors)} issue(s))")
 
-    print("[2/20]Checking /health, /login, and /logout session flow...")
+    print("[2/21]Checking /health, /login, and /logout session flow...")
     auth_errors = check_auth_and_health(app)
     all_errors.extend(auth_errors)
     print("  PASS" if not auth_errors else f"  FAIL ({len(auth_errors)} issue(s))")
 
-    print("[3/20]Running static SQL injection safety checks...")
+    print("[3/21]Running static SQL injection safety checks...")
     sql_errors = check_sql_safety()
     all_errors.extend(sql_errors)
     print("  PASS" if not sql_errors else f"  FAIL ({len(sql_errors)} issue(s))")
 
-    print("[4/20]Checking that FLASK_SECRET_KEY is mandatory...")
+    print("[4/21]Checking that FLASK_SECRET_KEY is mandatory...")
     key_errors = check_secret_key_required()
     all_errors.extend(key_errors)
     print("  PASS" if not key_errors else f"  FAIL ({len(key_errors)} issue(s))")
 
-    print("[5/20]Checking first-admin bootstrap and absence of default credentials...")
+    print("[5/21]Checking first-admin bootstrap and absence of default credentials...")
     bootstrap_errors = check_admin_bootstrap(app)
     all_errors.extend(bootstrap_errors)
     print("  PASS" if not bootstrap_errors else f"  FAIL ({len(bootstrap_errors)} issue(s))")
 
-    print("[6/20] Checking login on read pages and role limits on exports...")
+    print("[6/21] Checking login on read pages and role limits on exports...")
     access_errors = check_read_access(app)
     all_errors.extend(access_errors)
     print("  PASS" if not access_errors else f"  FAIL ({len(access_errors)} issue(s))")
 
-    print("[7/20] Checking reserved and duplicate usernames on registration...")
+    print("[7/21] Checking reserved and duplicate usernames on registration...")
     register_errors = check_registration(app)
     all_errors.extend(register_errors)
     print("  PASS" if not register_errors else f"  FAIL ({len(register_errors)} issue(s))")
 
-    print("[8/20] Checking that open sessions follow role, deletion and password changes...")
+    print("[8/21] Checking that open sessions follow role, deletion and password changes...")
     session_errors = check_session_revocation(app)
     all_errors.extend(session_errors)
     print("  PASS" if not session_errors else f"  FAIL ({len(session_errors)} issue(s))")
 
-    print("[9/20] Checking that debug mode is off by default...")
+    print("[9/21] Checking that debug mode is off by default...")
     debug_errors = check_debug_default()
     all_errors.extend(debug_errors)
     print("  PASS" if not debug_errors else f"  FAIL ({len(debug_errors)} issue(s))")
 
-    print("[10/20] Checking the custom 404 and 500 pages...")
+    print("[10/21] Checking the custom 404 and 500 pages...")
     page_errors = check_error_pages()
     all_errors.extend(page_errors)
     print("  PASS" if not page_errors else f"  FAIL ({len(page_errors)} issue(s))")
 
-    print("[11/20] Checking that line item changes keep the stock consistent...")
+    print("[11/21] Checking that line item changes keep the stock consistent...")
     stock_errors = check_order_item_stock(app)
     all_errors.extend(stock_errors)
     print("  PASS" if not stock_errors else f"  FAIL ({len(stock_errors)} issue(s))")
 
-    print("[12/20] Checking that cancelled and deleted orders return their stock...")
+    print("[12/21] Checking that cancelled and deleted orders return their stock...")
     restore_errors = check_order_stock_restore(app)
     all_errors.extend(restore_errors)
     print("  PASS" if not restore_errors else f"  FAIL ({len(restore_errors)} issue(s))")
 
-    print("[13/20] Checking that payments stay consistent with their orders (Y8)...")
+    print("[13/21] Checking that payments stay consistent with their orders (Y8)...")
     payment_errors = check_payment_consistency(app)
     all_errors.extend(payment_errors)
     print("  PASS" if not payment_errors else f"  FAIL ({len(payment_errors)} issue(s))")
 
-    print("[14/20] Checking that requests wait for a free database connection (Y9)...")
+    print("[14/21] Checking that requests wait for a free database connection (Y9)...")
     pool_errors = check_connection_pool()
     all_errors.extend(pool_errors)
     print("  PASS" if not pool_errors else f"  FAIL ({len(pool_errors)} issue(s))")
 
-    print("[15/20] Checking that database triggers write the audit log (Y10)...")
+    print("[15/21] Checking that database triggers write the audit log (Y10)...")
     audit_errors = check_audit_log(app)
     all_errors.extend(audit_errors)
     print("  PASS" if not audit_errors else f"  FAIL ({len(audit_errors)} issue(s))")
 
-    print("[16/20] Checking that the schema rejects invalid data (O1)...")
+    print("[16/21] Checking that the schema rejects invalid data (O1)...")
     check_errors = check_schema_constraints()
     all_errors.extend(check_errors)
     print("  PASS" if not check_errors else f"  FAIL ({len(check_errors)} issue(s))")
 
-    print("[17/20] Checking that duplicate records are rejected with a message (O2)...")
+    print("[17/21] Checking that duplicate records are rejected with a message (O2)...")
     duplicate_errors = check_duplicate_records(app)
     all_errors.extend(duplicate_errors)
     print("  PASS" if not duplicate_errors else f"  FAIL ({len(duplicate_errors)} issue(s))")
 
-    print("[18/20] Checking that derived values and images are stored only once (O3)...")
+    print("[18/21] Checking that derived values and images are stored only once (O3)...")
     redundancy_errors = check_redundant_data(app)
     all_errors.extend(redundancy_errors)
     print("  PASS" if not redundancy_errors else f"  FAIL ({len(redundancy_errors)} issue(s))")
 
-    print("[19/20] Checking that payments use GBP as their only currency (O4)...")
+    print("[19/21] Checking that payments use GBP as their only currency (O4)...")
     currency_errors = check_single_currency(app)
     all_errors.extend(currency_errors)
     print("  PASS" if not currency_errors else f"  FAIL ({len(currency_errors)} issue(s))")
 
-    print("[20/20] Checking live database endpoints (if PostgreSQL is running)...")
+    print("[20/21] Checking that invalid input is refused without a server error (O5)...")
+    input_errors = check_invalid_input()
+    all_errors.extend(input_errors)
+    print("  PASS" if not input_errors else f"  FAIL ({len(input_errors)} issue(s))")
+
+    print("[21/21] Checking live database endpoints (if PostgreSQL is running)...")
     live_errors, live_msg = check_live_db_endpoints(app)
     all_errors.extend(live_errors)
     print(f"  {live_msg}")

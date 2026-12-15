@@ -1,12 +1,12 @@
 """Shipments module: raw SQL queries and Flask routes for the shipments table."""
 from datetime import date
-from decimal import Decimal, InvalidOperation
 from math import ceil
 
 from flask import Blueprint, abort, flash, redirect, render_template, request, url_for
-from psycopg2 import errors
+from psycopg2 import DataError, errors
 
 from db import execute_query, fetch_all, fetch_one
+from validation import INVALID_VALUE_MESSAGE, SHIPPING_COST_MAX, parse_decimal, parse_id
 
 shipments_bp = Blueprint("shipments", __name__, url_prefix="/shipments")
 
@@ -169,8 +169,8 @@ def validate_shipment_form(form, exclude_id: int = None):
     """Clean and validate submitted shipment fields. Returns (data, errors)."""
     data, form_errors = {}, {}
 
-    order_id = _parse_positive_int(form.get("order_id"), default=0)
-    if order_id <= 0:
+    order_id = parse_id(form.get("order_id"))
+    if order_id is None:
         form_errors["order_id"] = "Please select a valid order."
     data["order_id"] = order_id
 
@@ -190,14 +190,9 @@ def validate_shipment_form(form, exclude_id: int = None):
 
     raw_cost = (form.get("shipping_cost") or "").strip()
     try:
-        shipping_cost = Decimal(raw_cost)
-        if shipping_cost < 0:
-            form_errors["shipping_cost"] = "Shipping cost cannot be negative."
-        else:
-            shipping_cost = shipping_cost.quantize(Decimal("0.01"))
-        data["shipping_cost"] = shipping_cost
-    except (InvalidOperation, ValueError):
-        form_errors["shipping_cost"] = "Enter a valid non-negative shipping cost."
+        data["shipping_cost"] = parse_decimal(raw_cost, "Shipping cost", SHIPPING_COST_MAX)
+    except ValueError as exc:
+        form_errors["shipping_cost"] = str(exc)
         data["shipping_cost"] = raw_cost
 
     shipping_date = None
@@ -233,15 +228,6 @@ def validate_shipment_form(form, exclude_id: int = None):
 PER_PAGE = 20
 
 
-def _parse_positive_int(value: str, default: int = 1) -> int:
-    """Parse a positive integer query parameter, falling back to default."""
-    try:
-        parsed = int((value or "").strip())
-    except ValueError:
-        return default
-    return parsed if parsed > 0 else default
-
-
 @shipments_bp.route("/")
 def list_shipments():
     """Display paginated shipments with status tabs, carrier filter, and search."""
@@ -252,7 +238,7 @@ def list_shipments():
     carrier = (request.args.get("carrier") or "").strip()
     if carrier not in CARRIERS:
         carrier = ""
-    page = _parse_positive_int(request.args.get("page"), default=1)
+    page = parse_id(request.args.get("page")) or 1
 
     total = count_shipments(search=search, status=status, carrier=carrier)
     total_pages = max(ceil(total / PER_PAGE), 1)
@@ -303,6 +289,8 @@ def create_shipment():
                 form_errors["tracking_number"] = "Another shipment already uses this tracking number."
             except errors.ForeignKeyViolation:
                 form_errors["order_id"] = "Selected order no longer exists."
+            except DataError:
+                flash(INVALID_VALUE_MESSAGE, "danger")
         return render_template(
             "shipments/form.html",
             shipment=request.form,
@@ -349,6 +337,8 @@ def edit_shipment(shipment_id: int):
                 form_errors["tracking_number"] = "Another shipment already uses this tracking number."
             except errors.ForeignKeyViolation:
                 form_errors["order_id"] = "Selected order no longer exists."
+            except DataError:
+                flash(INVALID_VALUE_MESSAGE, "danger")
         return render_template(
             "shipments/form.html",
             shipment_id=shipment_id,

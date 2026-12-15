@@ -1,11 +1,12 @@
 """Order items module: raw SQL queries and Flask routes for the order_items table."""
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal
 from math import ceil
 
 from flask import Blueprint, abort, flash, redirect, render_template, request, url_for
-from psycopg2 import errors
+from psycopg2 import DataError, errors
 
 from db import fetch_all, fetch_one, transaction
+from validation import INTEGER_MAX, MONEY_MAX, parse_decimal, parse_id, parse_integer
 
 order_items_bp = Blueprint("order_items", __name__, url_prefix="/order_items")
 
@@ -156,6 +157,13 @@ RECALCULATE_ORDER_TOTAL_SQL = (
 )
 
 
+# Valid fields can still overflow the columns PostgreSQL derives from them.
+OVERFLOW_MESSAGE = (
+    f"Nothing was saved: the line total or order total would exceed £{MONEY_MAX:,}, "
+    f"or the product stock {INTEGER_MAX:,}."
+)
+
+
 class InsufficientStockError(Exception):
     """Raised inside a transaction when requested quantity exceeds available stock."""
 
@@ -234,43 +242,30 @@ def validate_order_item_form(form, require_product: bool = True):
     data, form_errors = {}, {}
 
     if require_product:
-        product_id = _parse_optional_int(form.get("product_id"))
+        product_id = parse_id(form.get("product_id"))
         if product_id is None:
             form_errors["product_id"] = "Please select a valid product."
         data["product_id"] = product_id
 
     raw_qty = (form.get("quantity") or "").strip()
     try:
-        quantity = int(raw_qty)
-        if quantity <= 0:
-            form_errors["quantity"] = "Quantity must be at least 1."
-        data["quantity"] = quantity
-    except ValueError:
-        form_errors["quantity"] = "Enter a valid positive whole number for quantity."
+        data["quantity"] = parse_integer(raw_qty, "Quantity", minimum=1)
+    except ValueError as exc:
+        form_errors["quantity"] = str(exc)
         data["quantity"] = raw_qty
 
     raw_price = (form.get("unit_price") or "").strip()
     try:
-        unit_price = Decimal(raw_price)
-        if unit_price < 0:
-            form_errors["unit_price"] = "Unit price cannot be negative."
-        else:
-            unit_price = unit_price.quantize(Decimal("0.01"))
-        data["unit_price"] = unit_price
-    except (InvalidOperation, ValueError):
-        form_errors["unit_price"] = "Enter a valid non-negative unit price."
+        data["unit_price"] = parse_decimal(raw_price, "Unit price")
+    except ValueError as exc:
+        form_errors["unit_price"] = str(exc)
         data["unit_price"] = raw_price
 
     raw_discount = (form.get("discount_rate") or "0").strip()
     try:
-        discount_rate = Decimal(raw_discount)
-        if discount_rate < 0 or discount_rate > Decimal("1.00"):
-            form_errors["discount_rate"] = "Discount rate must be between 0.00 and 1.00."
-        else:
-            discount_rate = discount_rate.quantize(Decimal("0.01"))
-        data["discount_rate"] = discount_rate
-    except (InvalidOperation, ValueError):
-        form_errors["discount_rate"] = "Enter a valid decimal discount rate (e.g. 0.10)."
+        data["discount_rate"] = parse_decimal(raw_discount, "Discount rate", Decimal("1.00"))
+    except ValueError as exc:
+        form_errors["discount_rate"] = str(exc)
         data["discount_rate"] = raw_discount
 
     item_notes = (form.get("item_notes") or "").strip()
@@ -288,25 +283,13 @@ def validate_order_item_form(form, require_product: bool = True):
 PER_PAGE = 20
 
 
-def _parse_optional_int(value: str):
-    """Parse a positive integer query parameter, returning None if blank or invalid."""
-    raw = (value or "").strip()
-    if not raw:
-        return None
-    try:
-        parsed = int(raw)
-    except ValueError:
-        return None
-    return parsed if parsed > 0 else None
-
-
 @order_items_bp.route("/")
 def list_order_items():
     """Display paginated order items across all orders with search and order filter."""
     search = (request.args.get("q") or "").strip()
-    order_id = _parse_optional_int(request.args.get("order_id"))
+    order_id = parse_id(request.args.get("order_id"))
     discounted_only = request.args.get("discounted_only") in ("1", "true", "on")
-    page = _parse_optional_int(request.args.get("page")) or 1
+    page = parse_id(request.args.get("page")) or 1
 
     total = count_order_items(
         search=search, order_id=order_id, discounted_only=discounted_only
@@ -423,6 +406,8 @@ def add_order_item(order_id: int):
             "This product is already on the order. Edit the quantity of its line item instead.",
             "danger",
         )
+    except DataError:
+        flash(OVERFLOW_MESSAGE, "danger")
     return redirect(url_for("order_items.order_detail_items", order_id=order_id))
 
 
@@ -485,6 +470,8 @@ def edit_order_item(item_id: int):
                 )
             except InsufficientStockError as exc:
                 form_errors["quantity"] = str(exc)
+            except DataError:
+                form_errors["quantity"] = OVERFLOW_MESSAGE
 
     # This read only fills the page; saving re-reads the item under lock.
     item = get_order_item(item_id)
@@ -504,30 +491,35 @@ def edit_order_item(item_id: int):
 @order_items_bp.route("/<int:item_id>/delete", methods=["POST"])
 def delete_order_item(item_id: int):
     """Remove a line item and atomically restore stock; DB trigger recalculates order total."""
-    with transaction() as cur:
-        cur.execute(LOCK_ORDER_OF_ITEM_SQL, (item_id,))
-        order = cur.fetchone()
-        if order is None:
-            flash(f"Line item #{item_id} does not exist.", "warning")
-            return redirect(url_for("order_items.list_order_items"))
-        if order["order_status"] in LOCKED_ORDER_STATUSES:
-            return _locked_order_redirect(order, "line items cannot be removed")
+    try:
+        with transaction() as cur:
+            cur.execute(LOCK_ORDER_OF_ITEM_SQL, (item_id,))
+            order = cur.fetchone()
+            if order is None:
+                flash(f"Line item #{item_id} does not exist.", "warning")
+                return redirect(url_for("order_items.list_order_items"))
+            if order["order_status"] in LOCKED_ORDER_STATUSES:
+                return _locked_order_redirect(order, "line items cannot be removed")
 
-        # trg_order_items_sync_total automatically recalculates orders.total_amount
-        cur.execute(DELETE_ORDER_ITEM_SQL, (item_id,))
-        deleted = cur.fetchone()
-        if deleted is None:
-            # A concurrent request removed the item and has already restored its stock.
-            flash(f"Line item #{item_id} does not exist.", "warning")
-            return redirect(url_for("order_items.list_order_items"))
+            # trg_order_items_sync_total automatically recalculates orders.total_amount
+            cur.execute(DELETE_ORDER_ITEM_SQL, (item_id,))
+            deleted = cur.fetchone()
+            if deleted is None:
+                # A concurrent request removed the item and has already restored its stock.
+                flash(f"Line item #{item_id} does not exist.", "warning")
+                return redirect(url_for("order_items.list_order_items"))
 
-        cur.execute(
-            INCREMENT_PRODUCT_STOCK_SQL,
-            (deleted["quantity"], deleted["product_id"]),
-        )
-        restored = cur.fetchone()
-        cur.execute(GET_ORDER_TOTAL_SQL, (order["order_id"],))
-        new_total = cur.fetchone()["total_amount"]
+            cur.execute(
+                INCREMENT_PRODUCT_STOCK_SQL,
+                (deleted["quantity"], deleted["product_id"]),
+            )
+            restored = cur.fetchone()
+            cur.execute(GET_ORDER_TOTAL_SQL, (order["order_id"],))
+            new_total = cur.fetchone()["total_amount"]
+    except DataError:
+        # Only reachable after the order was read: returning the stock overflowed its column.
+        flash(OVERFLOW_MESSAGE, "danger")
+        return redirect(url_for("order_items.order_detail_items", order_id=order["order_id"]))
 
     flash(
         f"Removed '{restored['product_name']}' (item #{item_id}, "

@@ -2,9 +2,10 @@
 import re
 
 from flask import Blueprint, abort, flash, redirect, render_template, request, url_for
-from psycopg2 import errors
+from psycopg2 import DataError, errors
 
 from db import execute_query, fetch_all, fetch_one
+from validation import INVALID_VALUE_MESSAGE, parse_integer
 
 suppliers_bp = Blueprint("suppliers", __name__, url_prefix="/suppliers")
 
@@ -268,12 +269,9 @@ def validate_supplier_form(form, exclude_id: int = None):
         data["lead_time_days"] = 7
     else:
         try:
-            lead_time_days = int(raw_lead_time)
-            if lead_time_days < 0:
-                form_errors["lead_time_days"] = "Lead time cannot be negative."
-            data["lead_time_days"] = lead_time_days
-        except ValueError:
-            form_errors["lead_time_days"] = "Enter a valid non-negative whole number."
+            data["lead_time_days"] = parse_integer(raw_lead_time, "Lead time")
+        except ValueError as exc:
+            form_errors["lead_time_days"] = str(exc)
             data["lead_time_days"] = raw_lead_time
 
     return data, form_errors
@@ -334,6 +332,8 @@ def create_supplier():
                     form_errors["contact_email"] = "Another supplier already uses this contact email."
                 if not form_errors:
                     flash("Supplier company name or contact email already exists.", "danger")
+            except DataError:
+                flash(INVALID_VALUE_MESSAGE, "danger")
             else:
                 flash(
                     f"Supplier #{created['supplier_id']} ({data['company_name']}) created.",
@@ -369,6 +369,8 @@ def edit_supplier(supplier_id: int):
                     form_errors["contact_email"] = "Another supplier already uses this contact email."
                 if not form_errors:
                     flash("Supplier company name or contact email already exists.", "danger")
+            except DataError:
+                flash(INVALID_VALUE_MESSAGE, "danger")
             else:
                 flash(
                     f"Supplier #{supplier_id} ({data['company_name']}) updated.",
