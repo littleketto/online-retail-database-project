@@ -151,12 +151,13 @@ CREATE TABLE IF NOT EXISTS payments (
     transaction_ref VARCHAR(60)    NOT NULL UNIQUE,
     payment_date    TIMESTAMP      NOT NULL DEFAULT CURRENT_TIMESTAMP,
     amount          NUMERIC(10, 2) NOT NULL CHECK (amount >= 0),
-    currency        VARCHAR(10)    NOT NULL DEFAULT 'GBP'
-                    CHECK (currency IN ('GBP', 'EUR', 'USD')),
-    payment_status  VARCHAR(20)    NOT NULL DEFAULT 'Completed'
+    currency        VARCHAR(10)    NOT NULL DEFAULT 'GBP',
+    payment_status VARCHAR(20)    NOT NULL DEFAULT 'Completed'
                     CHECK (payment_status IN ('Pending', 'Completed', 'Failed', 'Refunded')),
     notes           TEXT,
     CONSTRAINT ck_payments_transaction_ref CHECK (length(trim(transaction_ref)) > 0),
+    -- Order totals are in GBP, so payments must be too: amounts are summed and compared with them
+    CONSTRAINT ck_payments_currency CHECK (currency = 'GBP'),
     -- A payment belongs to the customer of its order, and an order with payments cannot be deleted
     CONSTRAINT fk_payments_order_customer FOREIGN KEY (order_id, customer_id)
         REFERENCES orders (order_id, customer_id) ON DELETE RESTRICT
@@ -195,6 +196,31 @@ BEGIN
         ALTER TABLE payments
             ADD CONSTRAINT fk_payments_order_customer FOREIGN KEY (order_id, customer_id)
             REFERENCES orders (order_id, customer_id) ON DELETE RESTRICT;
+    END IF;
+END;
+$$;
+
+-- Upgrade databases whose payments still allow EUR and USD. Only the label is corrected: the
+-- amounts were copied from GBP order totals and never converted, so they already are in GBP.
+-- The block is atomic and does nothing once the constraint exists.
+DO $$
+DECLARE
+    v_fixed INTEGER;
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint
+        WHERE conrelid = 'payments'::regclass AND conname = 'ck_payments_currency'
+    ) THEN
+        ALTER TABLE payments DROP CONSTRAINT IF EXISTS payments_currency_check;
+        ALTER TABLE payments ALTER COLUMN currency SET DEFAULT 'GBP';
+
+        UPDATE payments SET currency = 'GBP' WHERE currency <> 'GBP';
+        GET DIAGNOSTICS v_fixed = ROW_COUNT;
+        IF v_fixed > 0 THEN
+            RAISE NOTICE 'Relabelled % payment(s) as GBP', v_fixed;
+        END IF;
+
+        ALTER TABLE payments ADD CONSTRAINT ck_payments_currency CHECK (currency = 'GBP');
     END IF;
 END;
 $$;
@@ -360,6 +386,7 @@ BEGIN
             ('reviews', 'ck_reviews_review_title', 'length(trim(review_title)) > 0'),
             ('reviews', 'ck_reviews_review_text', 'length(trim(review_text)) > 0'),
             ('payments', 'ck_payments_transaction_ref', 'length(trim(transaction_ref)) > 0'),
+            ('payments', 'ck_payments_currency', $ck$currency = 'GBP'$ck$),
             ('users', 'ck_users_username', 'length(trim(username)) > 0'),
             ('users', 'ck_users_email', $ck$email ~ '^[^@\s]+@[^@\s]+\.[^@\s]+$'$ck$)
         ) AS checks (table_name, constraint_name, expression)

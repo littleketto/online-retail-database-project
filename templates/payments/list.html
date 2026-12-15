@@ -10,7 +10,6 @@
         <div class="text-muted small">
             {{ total }} payment{{ "" if total == 1 else "s" }}
             {% if status %} with status <strong>{{ status }}</strong>{% endif %}
-            {% if currency %} in <strong>{{ currency }}</strong>{% endif %}
             {% if search %} matching &ldquo;{{ search }}&rdquo;{% endif %}
         </div>
     </div>
@@ -34,7 +33,7 @@
                     <span class="text-muted small fw-semibold">{{ st }}</span>
                     <span class="badge text-bg-light border">{{ info.count }}</span>
                 </div>
-                <div class="h5 mb-0 fw-bold">{{ "{:,.2f}".format(info.total_amount) }}</div>
+                <div class="h5 mb-0 fw-bold">&pound;{{ "{:,.2f}".format(info.total_amount) }}</div>
             </div>
         </div>
     </div>
@@ -45,24 +44,24 @@
 <ul class="nav nav-pills flex-wrap gap-1 mb-3">
     <li class="nav-item">
         <a class="nav-link py-1 px-3{% if not status %} active{% endif %}"
-           href="{{ url_for('payments.list_payments', q=search, currency=currency) }}">
+           href="{{ url_for('payments.list_payments', q=search) }}">
             All <span class="badge text-bg-light ms-1">{{ total_all_count }}</span>
         </a>
     </li>
     {% for st in statuses %}
     <li class="nav-item">
         <a class="nav-link py-1 px-3{% if status == st %} active{% endif %}"
-           href="{{ url_for('payments.list_payments', status=st, q=search, currency=currency) }}">
+           href="{{ url_for('payments.list_payments', status=st, q=search) }}">
             {{ st }} <span class="badge text-bg-light ms-1">{{ status_summary.get(st, {}).get('count', 0) }}</span>
         </a>
     </li>
     {% endfor %}
 </ul>
 
-{# Search and currency filter #}
+{# Search #}
 <form method="get" action="{{ url_for('payments.list_payments') }}" class="row g-2 mb-3" role="search">
     {% if status %}<input type="hidden" name="status" value="{{ status }}">{% endif %}
-    <div class="col-md-7">
+    <div class="col-md-10">
         <div class="input-group">
             <span class="input-group-text bg-white"><i class="bi bi-search"></i></span>
             <input type="search" name="q" value="{{ search }}" class="form-control"
@@ -70,17 +69,9 @@
                    aria-label="Search payments">
         </div>
     </div>
-    <div class="col-md-3">
-        <select name="currency" class="form-select" aria-label="Filter by currency">
-            <option value="">All currencies</option>
-            {% for cur in currencies %}
-            <option value="{{ cur }}"{% if cur == currency %} selected{% endif %}>{{ cur }}</option>
-            {% endfor %}
-        </select>
-    </div>
     <div class="col-md-2 d-flex gap-2">
         <button type="submit" class="btn btn-outline-primary flex-fill">Filter</button>
-        {% if search or status or currency %}
+        {% if search or status %}
         <a href="{{ url_for('payments.list_payments') }}" class="btn btn-outline-secondary"
            title="Clear filters" aria-label="Clear filters"><i class="bi bi-x-lg"></i></a>
         {% endif %}
@@ -97,8 +88,7 @@
                     <th>Order</th>
                     <th>Customer</th>
                     <th>Date</th>
-                    <th class="text-end">Amount</th>
-                    <th>Currency</th>
+                    <th class="text-end">Amount ({{ currency }})</th>
                     <th>Status</th>
                     <th class="text-end">Actions</th>
                 </tr>
@@ -123,10 +113,7 @@
                         {{ p.payment_date.strftime("%d %b %Y %H:%M") if p.payment_date else "—" }}
                     </td>
                     <td class="text-end text-nowrap fw-semibold">
-                        {{ "{:,.2f}".format(p.amount) }}
-                    </td>
-                    <td class="text-nowrap">
-                        <span class="badge text-bg-light border">{{ p.currency }}</span>
+                        &pound;{{ "{:,.2f}".format(p.amount) }}
                     </td>
                     <td class="text-nowrap">
                         <span class="badge-status badge-status-{{ p.payment_status|lower|replace(' ', '-') }}">
@@ -157,7 +144,7 @@
             <ul class="pagination pagination-sm mb-0">
                 <li class="page-item{% if page <= 1 %} disabled{% endif %}">
                     <a class="page-link"
-                       href="{{ url_for('payments.list_payments', page=page - 1, q=search, status=status, currency=currency) }}">
+                       href="{{ url_for('payments.list_payments', page=page - 1, q=search, status=status) }}">
                         Previous
                     </a>
                 </li>
@@ -165,7 +152,7 @@
                 {% if p == 1 or p == total_pages or (p >= page - 2 and p <= page + 2) %}
                 <li class="page-item{% if p == page %} active{% endif %}">
                     <a class="page-link"
-                       href="{{ url_for('payments.list_payments', page=p, q=search, status=status, currency=currency) }}">
+                       href="{{ url_for('payments.list_payments', page=p, q=search, status=status) }}">
                         {{ p }}
                     </a>
                 </li>
@@ -175,7 +162,7 @@
                 {% endfor %}
                 <li class="page-item{% if page >= total_pages %} disabled{% endif %}">
                     <a class="page-link"
-                       href="{{ url_for('payments.list_payments', page=page + 1, q=search, status=status, currency=currency) }}">
+                       href="{{ url_for('payments.list_payments', page=page + 1, q=search, status=status) }}">
                         Next
                     </a>
                 </li>
@@ -186,7 +173,7 @@
     {% else %}
     <div class="empty-state">
         <i class="bi bi-credit-card"></i>
-        {% if search or status or currency %}No payments match the current filters.{% else %}No payments yet.{% endif %}
+        {% if search or status %}No payments match the current filters.{% else %}No payments yet.{% endif %}
     </div>
     {% endif %}
 </div>

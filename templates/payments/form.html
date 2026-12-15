@@ -58,16 +58,10 @@
                 </div>
 
                 <div class="col-md-3">
-                    <label for="currency" class="form-label">
-                        Currency <span class="text-danger">*</span>
-                    </label>
-                    {% set current_currency = payment.get('currency') or 'GBP' %}
-                    <select id="currency" name="currency" required
-                            class="form-select{% if errors.get('currency') %} is-invalid{% endif %}">
-                        {% for cur in currencies %}
-                        <option value="{{ cur }}"{% if current_currency == cur %} selected{% endif %}>{{ cur }}</option>
-                        {% endfor %}
-                    </select>
+                    <label for="currency" class="form-label">Currency</label>
+                    {# Display only: without a name the field is never submitted #}
+                    <input type="text" id="currency" value="{{ currency }}" disabled
+                           class="form-control{% if errors.get('currency') %} is-invalid{% endif %}">
                     <div class="invalid-feedback">{{ errors.get("currency") or "" }}</div>
                 </div>
 

@@ -641,11 +641,11 @@ def generate_review_seed(purchases: list, review_ratio: float = 0.3, seed: int =
 
 def generate_payment_seed(orders: list, seed: int = RANDOM_SEED) -> list:
     """
-    Return (query, params) pairs that insert one idempotent payment per order.
+    Return (query, params) pairs that insert one idempotent GBP payment per order.
 
     Args:
-        orders: Rows with order_id, customer_id, order_date, order_status,
-                total_amount, and the customer's country.
+        orders: Rows with order_id, customer_id, order_date, order_status, and
+                total_amount.
     """
     rng = random.Random(seed)
     query = (
@@ -655,24 +655,11 @@ def generate_payment_seed(orders: list, seed: int = RANDOM_SEED) -> list:
         "ON CONFLICT (transaction_ref) DO NOTHING"
     )
 
-    euro_countries = {
-        "Germany", "France", "EIRE", "Netherlands", "Spain", "Belgium",
-        "Portugal", "Italy", "Finland", "Austria",
-    }
-
     statements = []
     for order in orders:
         order_id = order["order_id"]
         customer_id = order["customer_id"]
         order_status = order["order_status"]
-        country = order.get("country") or "United Kingdom"
-
-        if country == "USA":
-            currency = "USD"
-        elif country in euro_countries:
-            currency = "EUR"
-        else:
-            currency = "GBP"
 
         if order_status == "Pending":
             payment_status = "Pending"
@@ -695,7 +682,7 @@ def generate_payment_seed(orders: list, seed: int = RANDOM_SEED) -> list:
                     transaction_ref,
                     payment_date,
                     amount,
-                    currency,
+                    "GBP",  # order totals are in GBP, whatever the customer's country
                     payment_status,
                     notes,
                 ),

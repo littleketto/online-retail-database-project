@@ -12,7 +12,8 @@ from routes.auth import login_required
 
 payments_bp = Blueprint("payments", __name__, url_prefix="/payments")
 
-CURRENCIES = ("GBP", "EUR", "USD")
+# Order totals are in GBP and payments are summed against them, so no other currency is accepted.
+CURRENCY = "GBP"
 PAYMENT_STATUSES = ("Pending", "Completed", "Failed", "Refunded")
 # Statuses that use up the order's debt; Failed and Refunded payments leave it open.
 ACTIVE_PAYMENT_STATUSES = ("Pending", "Completed")
@@ -24,7 +25,6 @@ ACTIVE_PAYMENT_STATUSES = ("Pending", "Completed")
 
 PAYMENT_FILTER = (
     "(%(status)s = '' OR p.payment_status = %(status)s) "
-    "AND (%(currency)s = '' OR p.currency = %(currency)s) "
     "AND (%(search)s = '' "
     "OR p.transaction_ref ILIKE %(pattern)s "
     "OR o.invoice_no ILIKE %(pattern)s "
@@ -123,7 +123,7 @@ UPDATE_PAYMENT_SQL = (
 DELETE_PAYMENT_SQL = "DELETE FROM payments WHERE payment_id = %s"
 
 
-def _filter_params(search: str = "", status: str = "", currency: str = "") -> dict:
+def _filter_params(search: str = "", status: str = "") -> dict:
     """Build parameters for PAYMENT_FILTER, escaping LIKE wildcards."""
     search = (search or "").strip()
     escaped = search.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
@@ -131,24 +131,22 @@ def _filter_params(search: str = "", status: str = "", currency: str = "") -> di
         "search": search,
         "pattern": f"%{escaped}%",
         "status": status if status in PAYMENT_STATUSES else "",
-        "currency": currency if currency in CURRENCIES else "",
     }
 
 
-def count_payments(search: str = "", status: str = "", currency: str = "") -> int:
+def count_payments(search: str = "", status: str = "") -> int:
     """Return how many payments match the given filters."""
-    return fetch_one(COUNT_PAYMENTS_SQL, _filter_params(search, status, currency))["total"]
+    return fetch_one(COUNT_PAYMENTS_SQL, _filter_params(search, status))["total"]
 
 
 def list_payments_page(
     search: str = "",
     status: str = "",
-    currency: str = "",
     limit: int = 20,
     offset: int = 0,
 ) -> list:
     """Return a page of payments joined with order and customer details."""
-    params = _filter_params(search, status, currency)
+    params = _filter_params(search, status)
     params.update({"limit": limit, "offset": offset})
     return fetch_all(LIST_PAYMENTS_SQL, params)
 
@@ -310,10 +308,10 @@ def validate_payment_form(form, exclude_id: int = None):
         form_errors["amount"] = "Enter a valid non-negative payment amount."
         data["amount"] = raw_amount
 
-    currency = (form.get("currency") or "GBP").strip().upper()
-    if currency not in CURRENCIES:
-        form_errors["currency"] = "Please select a valid currency."
-    data["currency"] = currency
+    # The form does not send a currency; refuse another one instead of silently relabelling it.
+    if (form.get("currency") or CURRENCY).strip().upper() != CURRENCY:
+        form_errors["currency"] = f"Payments can only be recorded in {CURRENCY}."
+    data["currency"] = CURRENCY
 
     payment_status = (form.get("payment_status") or "Completed").strip()
     if payment_status not in PAYMENT_STATUSES:
@@ -351,17 +349,14 @@ def _parse_positive_int(value: str, default: int = 1) -> int:
 
 @payments_bp.route("/")
 def list_payments():
-    """Display paginated payments with status summary, status tabs, currency filter, and search."""
+    """Display paginated payments with status summary, status tabs, and search."""
     search = (request.args.get("q") or "").strip()
     status = (request.args.get("status") or "").strip()
     if status not in PAYMENT_STATUSES:
         status = ""
-    currency = (request.args.get("currency") or "").strip().upper()
-    if currency not in CURRENCIES:
-        currency = ""
     page = _parse_positive_int(request.args.get("page"), default=1)
 
-    total = count_payments(search=search, status=status, currency=currency)
+    total = count_payments(search=search, status=status)
     total_pages = max(ceil(total / PER_PAGE), 1)
     page = min(page, total_pages)
     offset = (page - 1) * PER_PAGE
@@ -369,7 +364,6 @@ def list_payments():
     payments = list_payments_page(
         search=search,
         status=status,
-        currency=currency,
         limit=PER_PAGE,
         offset=offset,
     )
@@ -378,12 +372,11 @@ def list_payments():
     return render_template(
         "payments/list.html",
         payments=payments,
-        currencies=CURRENCIES,
+        currency=CURRENCY,
         statuses=PAYMENT_STATUSES,
         status_summary=status_summary,
         search=search,
         status=status,
-        currency=currency,
         page=page,
         total=total,
         total_pages=total_pages,
@@ -415,7 +408,7 @@ def create_payment():
             "payments/form.html",
             payment=request.form,
             orders=orders,
-            currencies=CURRENCIES,
+            currency=CURRENCY,
             statuses=PAYMENT_STATUSES,
             errors=form_errors,
         ), 400
@@ -424,7 +417,7 @@ def create_payment():
         "payments/form.html",
         payment={},
         orders=orders,
-        currencies=CURRENCIES,
+        currency=CURRENCY,
         statuses=PAYMENT_STATUSES,
         errors={},
     )
@@ -433,7 +426,7 @@ def create_payment():
 @payments_bp.route("/<int:payment_id>/edit", methods=["GET", "POST"])
 @login_required
 def edit_payment(payment_id: int):
-    """Update payment details, amount, currency, and status."""
+    """Update payment details, amount, and status."""
     existing = get_payment(payment_id)
     if existing is None:
         abort(404)
@@ -459,7 +452,7 @@ def edit_payment(payment_id: int):
             payment_id=payment_id,
             payment=request.form,
             orders=orders,
-            currencies=CURRENCIES,
+            currency=CURRENCY,
             statuses=PAYMENT_STATUSES,
             errors=form_errors,
         ), 400
@@ -473,7 +466,7 @@ def edit_payment(payment_id: int):
         payment_id=payment_id,
         payment=payment_data,
         orders=orders,
-        currencies=CURRENCIES,
+        currency=CURRENCY,
         statuses=PAYMENT_STATUSES,
         errors={},
     )

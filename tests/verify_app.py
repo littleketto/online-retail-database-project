@@ -41,6 +41,7 @@ if not os.environ.get("APP_DB_PASSWORD", "").strip():
     os.environ["APP_DB_PASSWORD"] = secrets.token_hex(24)
 
 import db
+import seed_data
 from app import create_app
 from config import Config
 from routes import auth, customers, export, order_items, orders, payments, products, reviews
@@ -79,6 +80,7 @@ CHECK_CONSTRAINTS = {
     ("order_items", "discount_rate"): "discount_rate BETWEEN 0 AND 1",
     ("order_items", "line_total"): "line_total >= 0",
     ("orders", "total_amount"): "total_amount >= 0",
+    ("payments", "currency"): "currency = 'GBP'",
     ("shipments", "estimated_delivery"): (
         "estimated_delivery IS NULL OR shipping_date IS NULL "
         "OR estimated_delivery >= shipping_date"
@@ -1103,7 +1105,7 @@ def check_payment_consistency(app) -> list:
         submit(db, "Edit to another customer", wrong_customer, payment_id, customer_id="20")
 
         # Amount
-        submit(FakePaymentDb(), "Audit scenario", too_much, amount="99999.00", currency="USD")
+        submit(FakePaymentDb(), "Audit scenario", too_much, amount="99999.00")
         submit(FakePaymentDb(), "One penny too much", too_much, amount="117.01")
         for status in ("Pending", "Completed"):
             db = FakePaymentDb()
@@ -1589,6 +1591,7 @@ def check_live_constraints() -> list:
         ("categories", "tax_rate"): (-5, "-0.01", "1.01"),
         ("order_items", "discount_rate"): ("9.99", "-0.01", "1.01"),
         ("orders", "total_amount"): ("-0.01",),
+        ("payments", "currency"): ("EUR", "USD", "gbp", ""),
         ("shipments", "estimated_delivery"): ("2026-01-09",),
         ("customers", "email"): bad_emails,
         ("suppliers", "contact_email"): bad_emails,
@@ -1598,6 +1601,7 @@ def check_live_constraints() -> list:
         ("categories", "tax_rate"): (0, 1),
         ("order_items", "discount_rate"): (0, 1),
         ("orders", "total_amount"): (0,),
+        ("payments", "currency"): ("GBP",),
         ("shipments", "estimated_delivery"): ("2026-01-10", "2026-01-11", None),
         ("customers", "email"): (f"o'neil.{tag}+shop@mail.example.co.uk",),
     }
@@ -2034,6 +2038,129 @@ def check_live_redundant_data() -> list:
     return errors
 
 
+def check_single_currency(app) -> list:
+    """O4: verify payments are seeded, stored, accepted and shown in GBP only."""
+    errors = []
+
+    # Seed: the customer's country must not change the currency of the copied order total.
+    order_rows = [
+        {
+            "order_id": number,
+            "customer_id": number,
+            "order_date": datetime(2026, 1, 1),
+            "order_status": "Delivered",
+            "total_amount": Decimal("117.00"),
+            "country": country,
+        }
+        for number, country in enumerate(("United Kingdom", "Germany", "France", "USA", None), 1)
+    ]
+    statements = seed_data.generate_payment_seed(order_rows)
+    if len(statements) != len(order_rows):
+        errors.append(f"The seed made {len(statements)} payments for {len(order_rows)} orders.")
+    for order, (query, params) in zip(order_rows, statements):
+        columns = re.search(r"INSERT INTO payments \(([^)]*)\)", query).group(1).split(", ")
+        row = dict(zip(columns, params))
+        if (row["currency"], row["amount"]) != ("GBP", 117.0):
+            errors.append(
+                f"Seed payment for {order['country']}: {row['amount']} {row['currency']}."
+            )
+
+    # Schema: check_schema_constraints() covers ck_payments_currency itself.
+    schema = " ".join((ROOT_DIR / "sql" / "schema.sql").read_text(encoding="utf-8").split())
+    create_table = schema.partition("CREATE TABLE IF NOT EXISTS payments (")[2].partition(";")[0]
+    if "currency VARCHAR(10) NOT NULL DEFAULT 'GBP'," not in create_table:
+        errors.append("payments.currency does not default to GBP.")
+    if re.search(r"'(EUR|USD)'", schema):
+        errors.append("sql/schema.sql still accepts EUR or USD.")
+    # Existing rows must be corrected after the old rule is gone and before the new one applies.
+    steps = [
+        schema.find(sql)
+        for sql in (
+            "conname = 'ck_payments_currency'",
+            "ALTER TABLE payments DROP CONSTRAINT IF EXISTS payments_currency_check;",
+            "ALTER TABLE payments ALTER COLUMN currency SET DEFAULT 'GBP';",
+            "UPDATE payments SET currency = 'GBP' WHERE currency <> 'GBP';",
+            "ALTER TABLE payments ADD CONSTRAINT ck_payments_currency CHECK (currency = 'GBP');",
+            "('payments', 'ck_payments_currency'",
+        )
+    ]
+    if -1 in steps or steps != sorted(steps):
+        errors.append(f"sql/schema.sql does not convert existing payments to GBP: {steps}")
+
+    users = FakeUsersTable()
+    client = app.test_client()
+    open_session(client, users.add("currency_admin", "admin"))
+    form = {
+        "order_id": "1",
+        "transaction_ref": "TXN-O4",
+        "amount": "10.00",
+        "payment_status": "Completed",
+    }
+    existing = {"payment_id": 1, "order_id": 1, "transaction_ref": "TXN-O4", "currency": "GBP"}
+
+    with users.patched():
+        # Form and submission
+        for url in ("/payments/new", "/payments/1/edit"):
+            save = Mock(return_value=1)
+            with patch.multiple(
+                payments,
+                save_payment=save,
+                get_payment=Mock(return_value=existing),
+                list_order_options=Mock(return_value=[]),
+                is_transaction_ref_taken=Mock(return_value=False),
+            ):
+                html = client.get(url).get_data(as_text=True)
+                if 'value="GBP"' not in html or 'name="currency"' in html:
+                    errors.append(f"GET {url} does not show GBP as a fixed currency.")
+
+                for currency in ("EUR", "USD", "usd", "XXX"):
+                    resp = client.post(url, data={**form, "currency": currency})
+                    message = "Payments can only be recorded in GBP."
+                    if resp.status_code != 400 or message not in resp.get_data(as_text=True):
+                        errors.append(f"POST {url} did not reject {currency} ({resp.status_code}).")
+                if save.called:
+                    errors.append(f"POST {url} saved a payment in another currency.")
+
+                for fields in ({}, {"currency": "GBP"}):
+                    save.reset_mock()
+                    status = client.post(url, data={**form, **fields}).status_code
+                    saved = save.call_args.args[0]["currency"] if save.called else None
+                    if (status, saved) != (302, "GBP"):
+                        errors.append(f"POST {url} with {fields}: got {status}, saved {saved}.")
+
+        # List: one total per status in pounds, and no currency filter
+        payment = {
+            **existing,
+            "customer_id": 1,
+            "payment_date": datetime(2026, 1, 1),
+            "amount": Decimal("1234.50"),
+            "payment_status": "Completed",
+            "invoice_no": "INV-1",
+            "first_name": "A",
+            "last_name": "B",
+            "country": "Germany",
+        }
+        summary = {"payment_status": "Completed", "total_count": 1, "total_amount": Decimal("9876.50")}
+
+        def fetch_all(query, params=None):
+            return [summary] if query == payments.PAYMENT_STATUS_SUMMARY_SQL else [payment]
+
+        with patch.multiple(
+            payments, fetch_all=fetch_all, fetch_one=Mock(return_value={"total": 1})
+        ):
+            resp = client.get("/payments/?currency=EUR")
+        html = resp.get_data(as_text=True)
+        if resp.status_code != 200:
+            errors.append(f"GET /payments/ returned {resp.status_code}.")
+        for text in ("&pound;1,234.50", "&pound;9,876.50"):
+            if text not in html:
+                errors.append(f"The payment list does not show {text}.")
+        if 'name="currency"' in html or "EUR" in html or "USD" in html:
+            errors.append("The payment list still offers other currencies.")
+
+    return errors
+
+
 def check_live_db_endpoints(app) -> tuple:
     """Optionally test live GET endpoints if PostgreSQL is reachable."""
     try:
@@ -2099,97 +2226,102 @@ def main() -> int:
 
     all_errors = []
 
-    print("[1/19]Checking blueprint and CRUD route registration...")
+    print("[1/20]Checking blueprint and CRUD route registration...")
     bp_errors = check_blueprints_and_routes(app)
     all_errors.extend(bp_errors)
     print("  PASS" if not bp_errors else f"  FAIL ({len(bp_errors)} issue(s))")
 
-    print("[2/19]Checking /health, /login, and /logout session flow...")
+    print("[2/20]Checking /health, /login, and /logout session flow...")
     auth_errors = check_auth_and_health(app)
     all_errors.extend(auth_errors)
     print("  PASS" if not auth_errors else f"  FAIL ({len(auth_errors)} issue(s))")
 
-    print("[3/19]Running static SQL injection safety checks...")
+    print("[3/20]Running static SQL injection safety checks...")
     sql_errors = check_sql_safety()
     all_errors.extend(sql_errors)
     print("  PASS" if not sql_errors else f"  FAIL ({len(sql_errors)} issue(s))")
 
-    print("[4/19]Checking that FLASK_SECRET_KEY is mandatory...")
+    print("[4/20]Checking that FLASK_SECRET_KEY is mandatory...")
     key_errors = check_secret_key_required()
     all_errors.extend(key_errors)
     print("  PASS" if not key_errors else f"  FAIL ({len(key_errors)} issue(s))")
 
-    print("[5/19]Checking first-admin bootstrap and absence of default credentials...")
+    print("[5/20]Checking first-admin bootstrap and absence of default credentials...")
     bootstrap_errors = check_admin_bootstrap(app)
     all_errors.extend(bootstrap_errors)
     print("  PASS" if not bootstrap_errors else f"  FAIL ({len(bootstrap_errors)} issue(s))")
 
-    print("[6/19] Checking login on read pages and role limits on exports...")
+    print("[6/20] Checking login on read pages and role limits on exports...")
     access_errors = check_read_access(app)
     all_errors.extend(access_errors)
     print("  PASS" if not access_errors else f"  FAIL ({len(access_errors)} issue(s))")
 
-    print("[7/19] Checking reserved and duplicate usernames on registration...")
+    print("[7/20] Checking reserved and duplicate usernames on registration...")
     register_errors = check_registration(app)
     all_errors.extend(register_errors)
     print("  PASS" if not register_errors else f"  FAIL ({len(register_errors)} issue(s))")
 
-    print("[8/19] Checking that open sessions follow role, deletion and password changes...")
+    print("[8/20] Checking that open sessions follow role, deletion and password changes...")
     session_errors = check_session_revocation(app)
     all_errors.extend(session_errors)
     print("  PASS" if not session_errors else f"  FAIL ({len(session_errors)} issue(s))")
 
-    print("[9/19] Checking that debug mode is off by default...")
+    print("[9/20] Checking that debug mode is off by default...")
     debug_errors = check_debug_default()
     all_errors.extend(debug_errors)
     print("  PASS" if not debug_errors else f"  FAIL ({len(debug_errors)} issue(s))")
 
-    print("[10/19] Checking the custom 404 and 500 pages...")
+    print("[10/20] Checking the custom 404 and 500 pages...")
     page_errors = check_error_pages()
     all_errors.extend(page_errors)
     print("  PASS" if not page_errors else f"  FAIL ({len(page_errors)} issue(s))")
 
-    print("[11/19] Checking that line item changes keep the stock consistent...")
+    print("[11/20] Checking that line item changes keep the stock consistent...")
     stock_errors = check_order_item_stock(app)
     all_errors.extend(stock_errors)
     print("  PASS" if not stock_errors else f"  FAIL ({len(stock_errors)} issue(s))")
 
-    print("[12/19] Checking that cancelled and deleted orders return their stock...")
+    print("[12/20] Checking that cancelled and deleted orders return their stock...")
     restore_errors = check_order_stock_restore(app)
     all_errors.extend(restore_errors)
     print("  PASS" if not restore_errors else f"  FAIL ({len(restore_errors)} issue(s))")
 
-    print("[13/19] Checking that payments stay consistent with their orders (Y8)...")
+    print("[13/20] Checking that payments stay consistent with their orders (Y8)...")
     payment_errors = check_payment_consistency(app)
     all_errors.extend(payment_errors)
     print("  PASS" if not payment_errors else f"  FAIL ({len(payment_errors)} issue(s))")
 
-    print("[14/19] Checking that requests wait for a free database connection (Y9)...")
+    print("[14/20] Checking that requests wait for a free database connection (Y9)...")
     pool_errors = check_connection_pool()
     all_errors.extend(pool_errors)
     print("  PASS" if not pool_errors else f"  FAIL ({len(pool_errors)} issue(s))")
 
-    print("[15/19] Checking that database triggers write the audit log (Y10)...")
+    print("[15/20] Checking that database triggers write the audit log (Y10)...")
     audit_errors = check_audit_log(app)
     all_errors.extend(audit_errors)
     print("  PASS" if not audit_errors else f"  FAIL ({len(audit_errors)} issue(s))")
 
-    print("[16/19] Checking that the schema rejects invalid data (O1)...")
+    print("[16/20] Checking that the schema rejects invalid data (O1)...")
     check_errors = check_schema_constraints()
     all_errors.extend(check_errors)
     print("  PASS" if not check_errors else f"  FAIL ({len(check_errors)} issue(s))")
 
-    print("[17/19] Checking that duplicate records are rejected with a message (O2)...")
+    print("[17/20] Checking that duplicate records are rejected with a message (O2)...")
     duplicate_errors = check_duplicate_records(app)
     all_errors.extend(duplicate_errors)
     print("  PASS" if not duplicate_errors else f"  FAIL ({len(duplicate_errors)} issue(s))")
 
-    print("[18/19] Checking that derived values and images are stored only once (O3)...")
+    print("[18/20] Checking that derived values and images are stored only once (O3)...")
     redundancy_errors = check_redundant_data(app)
     all_errors.extend(redundancy_errors)
     print("  PASS" if not redundancy_errors else f"  FAIL ({len(redundancy_errors)} issue(s))")
 
-    print("[19/19] Checking live database endpoints (if PostgreSQL is running)...")
+    print("[19/20] Checking that payments use GBP as their only currency (O4)...")
+    currency_errors = check_single_currency(app)
+    all_errors.extend(currency_errors)
+    print("  PASS" if not currency_errors else f"  FAIL ({len(currency_errors)} issue(s))")
+
+    print("[20/20] Checking live database endpoints (if PostgreSQL is running)...")
     live_errors, live_msg = check_live_db_endpoints(app)
     all_errors.extend(live_errors)
     print(f"  {live_msg}")
