@@ -22,6 +22,7 @@
 <div class="card card-shadow">
     <div class="card-body p-4">
         <form method="post" class="needs-validation" novalidate>
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
             <h2 class="h6 text-uppercase text-muted mb-3">Company Details</h2>
             <div class="row g-3 mb-4">
                 <div class="col-md-6">

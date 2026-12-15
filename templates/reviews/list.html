@@ -72,6 +72,7 @@
 <div class="card card-shadow">
     <form id="bulkReviewForm" method="post" action="{{ url_for('reviews.bulk_review_approval') }}"
           class="card-header bg-body-tertiary d-flex flex-wrap align-items-center justify-content-between gap-2 py-2">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
         {% if search %}<input type="hidden" name="q" value="{{ search }}">{% endif %}
         {% if rating %}<input type="hidden" name="rating" value="{{ rating }}">{% endif %}
         {% if approval %}<input type="hidden" name="approval" value="{{ approval }}">{% endif %}
@@ -145,6 +146,7 @@
                     <td class="text-nowrap">
                         <form method="post" action="{{ url_for('reviews.toggle_review_approval', review_id=review.review_id) }}"
                               class="d-inline-flex align-items-center gap-2">
+                            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                             {% if search %}<input type="hidden" name="q" value="{{ search }}">{% endif %}
                             {% if rating %}<input type="hidden" name="rating" value="{{ rating }}">{% endif %}
                             {% if approval %}<input type="hidden" name="approval" value="{{ approval }}">{% endif %}

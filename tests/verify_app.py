@@ -272,6 +272,7 @@ def open_session(client, user) -> None:
 def check_admin_bootstrap(app) -> list:
     """Verify admins come only from create-admin and login never creates or recreates one."""
     errors = []
+    auth.login_limiter.reset()
     users = FakeUsersTable()
     username = "first_admin"
     password = secrets.token_urlsafe(16)
@@ -387,6 +388,7 @@ def check_registration(app) -> list:
 def check_auth_and_health(app) -> list:
     """Verify /health, /login, and /logout work without requiring a live DB."""
     errors = []
+    auth.login_limiter.reset()
     client = app.test_client()
     password = secrets.token_urlsafe(16)
     users = FakeUsersTable()
@@ -435,6 +437,7 @@ def check_auth_and_health(app) -> list:
 def check_session_revocation(app) -> list:
     """Verify demotion, deletion and password changes take effect on already open sessions."""
     errors = []
+    auth.login_limiter.reset()
     old_password = secrets.token_urlsafe(16)
     new_password = secrets.token_urlsafe(16)
     users = FakeUsersTable()
@@ -2342,7 +2345,8 @@ def check_invalid_input() -> list:
     # A separate app: with TESTING an unhandled exception would end this script instead of
     # becoming the 500 response that these checks look for.
     app = create_app()
-    app.config.update(TESTING=False, DEBUG=False)
+    app.config.update(TESTING=False, DEBUG=False, CSRF_ENABLED=False)
+    auth.login_limiter.reset()
     users = FakeUsersTable()
     client = app.test_client()
     open_session(client, users.add("input_admin", "admin"))
@@ -2604,6 +2608,137 @@ def check_order_total_not_editable(app) -> list:
     return errors
 
 
+def check_login_security() -> list:
+    """O8: verify CSRF tokens, cookie flags, the login rate limit and the password length."""
+    errors = []
+    # A separate app, because the shared one has CSRF protection turned off.
+    app = create_app()
+    app.config["TESTING"] = True
+    password = secrets.token_urlsafe(16)
+    users = FakeUsersTable()
+    admin = users.add("csrf_admin", "admin", password)
+    credentials = {"username": "csrf_admin", "password": password}
+
+    def expect(resp, status, case):
+        if resp.status_code != status:
+            errors.append(f"{case}: expected {status}, got {resp.status_code}.")
+
+    def read_token(resp):
+        match = re.search(
+            r'name="csrf_token" value="([0-9a-f]{64})"', resp.get_data(as_text=True)
+        )
+        if match is None:
+            errors.append(f"No CSRF token found in the page of {resp.request.path}.")
+            return ""
+        return match.group(1)
+
+    def logged_in(client):
+        with client.session_transaction() as sess:
+            return bool(sess.get("admin_logged_in"))
+
+    # Every POST form must send the token.
+    form_count = 0
+    for path in sorted((ROOT_DIR / "templates").rglob("*.html")):
+        html = path.read_text(encoding="utf-8")
+        for form in re.findall(r"<form\b.*?</form>", html, re.DOTALL | re.IGNORECASE):
+            if re.search(r'\bmethod="post"', form, re.IGNORECASE):
+                form_count += 1
+                if 'name="csrf_token" value="{{ csrf_token() }}"' not in form:
+                    errors.append(f"A POST form in {path.name} has no CSRF token.")
+    if not form_count:
+        errors.append("No POST form was found in the templates.")
+
+    auth.login_limiter.reset()
+    with users.patched():
+        client = app.test_client()
+        resp = client.get("/login")
+        cookie = "; ".join(resp.headers.getlist("Set-Cookie"))
+        for flag in ("SameSite=Lax", "HttpOnly"):
+            if flag not in cookie:
+                errors.append(f"The session cookie lacks {flag}.")
+        token = read_token(resp)
+        foreign_token = read_token(app.test_client().get("/login"))
+
+        for case, value in (
+            ("missing", None), ("empty", ""), ("wrong", "0" * 64),
+            ("non-ASCII", "ğ"), ("another session's", foreign_token),
+        ):
+            form = credentials if value is None else {**credentials, "csrf_token": value}
+            expect(client.post("/login", data=form), 400, f"POST /login with {case} token")
+        expect(app.test_client().post("/login", data=credentials), 400, "POST without a session")
+        for method in ("PUT", "PATCH", "DELETE"):
+            expect(client.open("/login", method=method), 400, f"{method} without a token")
+        if logged_in(client):
+            errors.append("A login without a valid CSRF token succeeded.")
+
+        resp = client.post("/login", data={**credentials, "csrf_token": token})
+        expect(resp, 302, "POST /login with a valid token")
+
+        # The login starts a new session, which must not accept the old token.
+        expect(client.post("/logout", data={"csrf_token": token}), 400, "Token from before login")
+        if not logged_in(client):
+            errors.append("A logout without a valid CSRF token succeeded.")
+        token = read_token(client.get("/users"))
+        expect(client.post("/logout", headers={"X-CSRFToken": token}), 302, "X-CSRFToken header")
+
+        app.config["CSRF_ENABLED"] = False
+
+        # Login limit: 10 attempts per minute and address.
+        auth.login_limiter.reset()
+        client = app.test_client()
+        wrong = {**credentials, "password": "wrong-password"}
+        for attempt in range(1, auth.LOGIN_MAX_ATTEMPTS + 1):
+            expect(client.post("/login", data=wrong), 401, f"Login attempt {attempt}")
+        resp = client.post("/login", data=credentials)
+        expect(resp, 429, "Login attempt beyond the limit")
+        if not 1 <= int(resp.headers.get("Retry-After", "0")) <= auth.LOGIN_WINDOW_SECONDS:
+            errors.append("The 429 response has no valid Retry-After header.")
+        if logged_in(client):
+            errors.append("A login beyond the limit succeeded.")
+        expect(client.get("/login"), 200, "GET /login while limited")
+        resp = client.post("/login", data=wrong, environ_overrides={"REMOTE_ADDR": "203.0.113.9"})
+        expect(resp, 401, "Login from another address")
+        auth.login_limiter.reset()
+
+        # Password length on registration and password change
+        for length, status in ((7, 400), (8, 302)):
+            new_password = "x" * length
+            resp = app.test_client().post("/register", data={
+                "username": f"user_{length}", "email": f"user_{length}@example.com",
+                "password": new_password, "confirm_password": new_password,
+            })
+            expect(resp, status, f"Registration with {length} characters")
+
+            client = app.test_client()
+            open_session(client, admin)
+            resp = client.post("/profile", data={
+                "current_password": password,
+                "new_password": new_password, "confirm_password": new_password,
+            })
+            expect(resp, status, f"Password change to {length} characters")
+
+    # The window slides: each attempt expires on its own.
+    limiter = auth.SlidingWindowRateLimiter(2, 60)
+    allowed = [limiter.hit("a", now=now) == 0 for now in (0, 50, 59, 61, 62, 111)]
+    if allowed != [True, True, False, True, False, True]:
+        errors.append(f"The login limit does not use a sliding window: {allowed}.")
+
+    # Concurrent attempts must not slip past the limit.
+    limiter = auth.SlidingWindowRateLimiter(10, 60)
+    results = []
+    threads = [
+        threading.Thread(target=lambda: results.append(limiter.hit("a"))) for _ in range(50)
+    ]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    if results.count(0) != 10:
+        errors.append(f"{results.count(0)} of 50 concurrent attempts were allowed, not 10.")
+
+    return errors
+
+
 def check_live_db_endpoints(app) -> tuple:
     """Optionally test live GET endpoints if PostgreSQL is reachable."""
     try:
@@ -2665,121 +2800,127 @@ def check_live_db_endpoints(app) -> tuple:
 
 def main() -> int:
     app = create_app()
-    app.config["TESTING"] = True
+    # The checks post forms without loading them first; check_login_security() covers CSRF.
+    app.config.update(TESTING=True, CSRF_ENABLED=False)
 
     all_errors = []
 
-    print("[1/23]Checking blueprint and CRUD route registration...")
+    print("[1/24]Checking blueprint and CRUD route registration...")
     bp_errors = check_blueprints_and_routes(app)
     all_errors.extend(bp_errors)
     print("  PASS" if not bp_errors else f"  FAIL ({len(bp_errors)} issue(s))")
 
-    print("[2/23]Checking /health, /login, and /logout session flow...")
+    print("[2/24]Checking /health, /login, and /logout session flow...")
     auth_errors = check_auth_and_health(app)
     all_errors.extend(auth_errors)
     print("  PASS" if not auth_errors else f"  FAIL ({len(auth_errors)} issue(s))")
 
-    print("[3/23]Running static SQL injection safety checks...")
+    print("[3/24]Running static SQL injection safety checks...")
     sql_errors = check_sql_safety()
     all_errors.extend(sql_errors)
     print("  PASS" if not sql_errors else f"  FAIL ({len(sql_errors)} issue(s))")
 
-    print("[4/23]Checking that FLASK_SECRET_KEY is mandatory...")
+    print("[4/24]Checking that FLASK_SECRET_KEY is mandatory...")
     key_errors = check_secret_key_required()
     all_errors.extend(key_errors)
     print("  PASS" if not key_errors else f"  FAIL ({len(key_errors)} issue(s))")
 
-    print("[5/23]Checking first-admin bootstrap and absence of default credentials...")
+    print("[5/24]Checking first-admin bootstrap and absence of default credentials...")
     bootstrap_errors = check_admin_bootstrap(app)
     all_errors.extend(bootstrap_errors)
     print("  PASS" if not bootstrap_errors else f"  FAIL ({len(bootstrap_errors)} issue(s))")
 
-    print("[6/23] Checking login on read pages and role limits on exports...")
+    print("[6/24] Checking login on read pages and role limits on exports...")
     access_errors = check_read_access(app)
     all_errors.extend(access_errors)
     print("  PASS" if not access_errors else f"  FAIL ({len(access_errors)} issue(s))")
 
-    print("[7/23] Checking reserved and duplicate usernames on registration...")
+    print("[7/24] Checking reserved and duplicate usernames on registration...")
     register_errors = check_registration(app)
     all_errors.extend(register_errors)
     print("  PASS" if not register_errors else f"  FAIL ({len(register_errors)} issue(s))")
 
-    print("[8/23] Checking that open sessions follow role, deletion and password changes...")
+    print("[8/24] Checking that open sessions follow role, deletion and password changes...")
     session_errors = check_session_revocation(app)
     all_errors.extend(session_errors)
     print("  PASS" if not session_errors else f"  FAIL ({len(session_errors)} issue(s))")
 
-    print("[9/23] Checking that debug mode is off by default...")
+    print("[9/24] Checking that debug mode is off by default...")
     debug_errors = check_debug_default()
     all_errors.extend(debug_errors)
     print("  PASS" if not debug_errors else f"  FAIL ({len(debug_errors)} issue(s))")
 
-    print("[10/23] Checking the custom 404 and 500 pages...")
+    print("[10/24] Checking the custom 404 and 500 pages...")
     page_errors = check_error_pages()
     all_errors.extend(page_errors)
     print("  PASS" if not page_errors else f"  FAIL ({len(page_errors)} issue(s))")
 
-    print("[11/23] Checking that line item changes keep the stock consistent...")
+    print("[11/24] Checking that line item changes keep the stock consistent...")
     stock_errors = check_order_item_stock(app)
     all_errors.extend(stock_errors)
     print("  PASS" if not stock_errors else f"  FAIL ({len(stock_errors)} issue(s))")
 
-    print("[12/23] Checking that cancelled and deleted orders return their stock...")
+    print("[12/24] Checking that cancelled and deleted orders return their stock...")
     restore_errors = check_order_stock_restore(app)
     all_errors.extend(restore_errors)
     print("  PASS" if not restore_errors else f"  FAIL ({len(restore_errors)} issue(s))")
 
-    print("[13/23] Checking that payments stay consistent with their orders (Y8)...")
+    print("[13/24] Checking that payments stay consistent with their orders (Y8)...")
     payment_errors = check_payment_consistency(app)
     all_errors.extend(payment_errors)
     print("  PASS" if not payment_errors else f"  FAIL ({len(payment_errors)} issue(s))")
 
-    print("[14/23] Checking that requests wait for a free database connection (Y9)...")
+    print("[14/24] Checking that requests wait for a free database connection (Y9)...")
     pool_errors = check_connection_pool()
     all_errors.extend(pool_errors)
     print("  PASS" if not pool_errors else f"  FAIL ({len(pool_errors)} issue(s))")
 
-    print("[15/23] Checking that database triggers write the audit log (Y10)...")
+    print("[15/24] Checking that database triggers write the audit log (Y10)...")
     audit_errors = check_audit_log(app)
     all_errors.extend(audit_errors)
     print("  PASS" if not audit_errors else f"  FAIL ({len(audit_errors)} issue(s))")
 
-    print("[16/23] Checking that the schema rejects invalid data (O1)...")
+    print("[16/24] Checking that the schema rejects invalid data (O1)...")
     check_errors = check_schema_constraints()
     all_errors.extend(check_errors)
     print("  PASS" if not check_errors else f"  FAIL ({len(check_errors)} issue(s))")
 
-    print("[17/23] Checking that duplicate records are rejected with a message (O2)...")
+    print("[17/24] Checking that duplicate records are rejected with a message (O2)...")
     duplicate_errors = check_duplicate_records(app)
     all_errors.extend(duplicate_errors)
     print("  PASS" if not duplicate_errors else f"  FAIL ({len(duplicate_errors)} issue(s))")
 
-    print("[18/23] Checking that derived values and images are stored only once (O3)...")
+    print("[18/24] Checking that derived values and images are stored only once (O3)...")
     redundancy_errors = check_redundant_data(app)
     all_errors.extend(redundancy_errors)
     print("  PASS" if not redundancy_errors else f"  FAIL ({len(redundancy_errors)} issue(s))")
 
-    print("[19/23] Checking that payments use GBP as their only currency (O4)...")
+    print("[19/24] Checking that payments use GBP as their only currency (O4)...")
     currency_errors = check_single_currency(app)
     all_errors.extend(currency_errors)
     print("  PASS" if not currency_errors else f"  FAIL ({len(currency_errors)} issue(s))")
 
-    print("[20/23] Checking that invalid input is refused without a server error (O5)...")
+    print("[20/24] Checking that invalid input is refused without a server error (O5)...")
     input_errors = check_invalid_input()
     all_errors.extend(input_errors)
     print("  PASS" if not input_errors else f"  FAIL ({len(input_errors)} issue(s))")
 
-    print("[21/23] Checking that shipments and order statuses stay in step (O6)...")
+    print("[21/24] Checking that shipments and order statuses stay in step (O6)...")
     shipment_errors = check_shipment_order_status(app)
     all_errors.extend(shipment_errors)
     print("  PASS" if not shipment_errors else f"  FAIL ({len(shipment_errors)} issue(s))")
 
-    print("[22/23] Checking that new orders always start with a zero total (O7)...")
+    print("[22/24] Checking that new orders always start with a zero total (O7)...")
     total_errors = check_order_total_not_editable(app)
     all_errors.extend(total_errors)
     print("  PASS" if not total_errors else f"  FAIL ({len(total_errors)} issue(s))")
 
-    print("[23/23] Checking live database endpoints (if PostgreSQL is running)...")
+    print("[23/24] Checking CSRF tokens, the login limit and password length (O8)...")
+    login_errors = check_login_security()
+    all_errors.extend(login_errors)
+    print("  PASS" if not login_errors else f"  FAIL ({len(login_errors)} issue(s))")
+
+    print("[24/24] Checking live database endpoints (if PostgreSQL is running)...")
     live_errors, live_msg = check_live_db_endpoints(app)
     all_errors.extend(live_errors)
     print(f"  {live_msg}")

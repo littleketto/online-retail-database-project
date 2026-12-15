@@ -146,6 +146,7 @@
         <div class="modal-content">
             <form method="post" action="{{ url_for('order_items.add_order_item', order_id=order.order_id) }}"
                   class="needs-validation" novalidate>
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                 <div class="modal-header">
                     <h2 class="modal-title fs-5" id="addOrderItemModalLabel">
                         <i class="bi bi-plus-circle me-1"></i>Add Item to {{ order.invoice_no }}

@@ -56,6 +56,7 @@
                 </div>
                 {% endif %}
                 <form method="post">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                     <div class="list-group mb-3" role="radiogroup" aria-label="Order status">
                         {% for item in statuses %}
                         {% set is_current = (item == order.order_status) %}

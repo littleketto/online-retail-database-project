@@ -16,6 +16,7 @@
                 </div>
 
                 <form method="post" action="{{ url_for('auth.register') }}" class="needs-validation" novalidate>
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                     <div class="mb-3">
                         <label for="username" class="form-label">Username <span class="text-danger">*</span></label>
                         <input type="text" id="username" name="username" minlength="3" maxlength="50" required
@@ -36,16 +37,16 @@
 
                     <div class="mb-3">
                         <label for="password" class="form-label">Password <span class="text-danger">*</span></label>
-                        <input type="password" id="password" name="password" minlength="6" required
+                        <input type="password" id="password" name="password" minlength="8" required
                                autocomplete="new-password"
                                class="form-control{% if errors.get('password') %} is-invalid{% endif %}">
-                        <div class="form-text">Minimum 6 characters. Stored securely as a salted hash.</div>
-                        <div class="invalid-feedback">{{ errors.get("password") or "Password must be at least 6 characters." }}</div>
+                        <div class="form-text">Minimum 8 characters. Stored securely as a salted hash.</div>
+                        <div class="invalid-feedback">{{ errors.get("password") or "Password must be at least 8 characters." }}</div>
                     </div>
 
                     <div class="mb-4">
                         <label for="confirm_password" class="form-label">Confirm Password <span class="text-danger">*</span></label>
-                        <input type="password" id="confirm_password" name="confirm_password" minlength="6" required
+                        <input type="password" id="confirm_password" name="confirm_password" minlength="8" required
                                autocomplete="new-password"
                                class="form-control{% if errors.get('confirm_password') %} is-invalid{% endif %}">
                         <div class="invalid-feedback">{{ errors.get("confirm_password") or "Please confirm your password." }}</div>

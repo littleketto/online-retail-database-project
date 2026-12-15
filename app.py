@@ -1,9 +1,14 @@
 import atexit
+import hmac
+import secrets
 
-from flask import Flask, abort, jsonify, render_template, request
+from flask import Flask, abort, current_app, jsonify, render_template, request, session
 
 from config import Config
 from db import close_pool
+
+CSRF_SESSION_KEY = "_csrf_token"
+CSRF_PROTECTED_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
 
 
 def register_blueprints(app: Flask) -> None:
@@ -51,6 +56,26 @@ def reject_nul_characters() -> None:
                 abort(400)
 
 
+def csrf_token() -> str:
+    """Return the CSRF token of the current session, creating it on first use."""
+    if CSRF_SESSION_KEY not in session:
+        session[CSRF_SESSION_KEY] = secrets.token_hex(32)
+    return session[CSRF_SESSION_KEY]
+
+
+def verify_csrf_token() -> None:
+    """Answer 400 to state-changing requests that do not carry the session's CSRF token."""
+    if request.method not in CSRF_PROTECTED_METHODS:
+        return
+    if not current_app.config.get("CSRF_ENABLED", True):
+        return
+    expected = session.get(CSRF_SESSION_KEY, "")
+    submitted = request.form.get("csrf_token") or request.headers.get("X-CSRFToken", "")
+    # Compare bytes: compare_digest raises TypeError for non-ASCII strings.
+    if not expected or not hmac.compare_digest(expected.encode(), submitted.encode()):
+        abort(400)
+
+
 def register_error_handlers(app: Flask) -> None:
     """Serve error pages that reveal nothing about the code or the server."""
 
@@ -75,8 +100,11 @@ def create_app(config_class=Config) -> Flask:
 
     atexit.register(close_pool)
 
-    # Registered first, so it runs before the login check of the auth blueprint.
+    app.jinja_env.globals["csrf_token"] = csrf_token
+
+    # Registered first, so they run before the login check of the auth blueprint.
     app.before_request(reject_nul_characters)
+    app.before_request(verify_csrf_token)
     register_blueprints(app)
     register_error_handlers(app)
 

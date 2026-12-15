@@ -81,6 +81,7 @@
                     <td class="text-end">
                         <form method="post" action="{{ url_for('auth.update_user_role', user_id=u.user_id) }}"
                               class="d-inline-flex gap-1 align-items-center">
+                            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                             <select name="role" class="form-select form-select-sm" style="width: auto;" aria-label="Role for {{ u.username }}">
                                 {% for r in roles %}
                                 <option value="{{ r }}"{% if r == u.role %} selected{% endif %}>{{ r|capitalize }}</option>

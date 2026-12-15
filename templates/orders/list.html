@@ -95,6 +95,7 @@
                         </a>
                         {% if order.order_status not in ('Shipped', 'Delivered', 'Cancelled') %}
                         <form method="post" action="{{ url_for('orders.cancel_order', order_id=order.order_id) }}" class="d-inline">
+                            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                             <button type="submit" class="btn btn-sm btn-outline-warning" title="Cancel order">
                                 <i class="bi bi-slash-circle"></i>
                             </button>

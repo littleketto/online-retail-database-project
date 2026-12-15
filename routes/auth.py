@@ -1,6 +1,10 @@
+from collections import deque
 from functools import wraps
+import math
 import os
 import re
+import threading
+import time
 from urllib.parse import urlparse
 
 import click
@@ -25,8 +29,10 @@ auth_bp = Blueprint("auth", __name__, cli_group=None)
 
 USERNAME_RE = re.compile(r"^[A-Za-z0-9_.-]{3,50}$")
 EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
-MIN_PASSWORD_LEN = 6
+MIN_PASSWORD_LEN = 8
 MIN_ADMIN_PASSWORD_LEN = 12
+LOGIN_MAX_ATTEMPTS = 10
+LOGIN_WINDOW_SECONDS = 60
 VALID_ROLES = ("admin", "staff", "viewer")
 # Names nobody may self-register, in lowercase; create-admin may still use them.
 RESERVED_USERNAMES = {
@@ -91,6 +97,52 @@ UPDATE_USER_ROLE_SQL = "UPDATE users SET role = %s WHERE user_id = %s"
 DELETE_USER_SQL = "DELETE FROM users WHERE user_id = %s"
 
 COUNT_ADMINS_SQL = "SELECT COUNT(*) AS total FROM users WHERE role = 'admin'"
+
+
+class SlidingWindowRateLimiter:
+    """Thread-safe limit on attempts per key within a sliding time window.
+
+    The counts live in this process: they reset on restart, and each worker process
+    of a multi-process server counts separately.
+    """
+
+    def __init__(self, max_attempts: int, window_seconds: float):
+        self.max_attempts = max_attempts
+        self.window_seconds = window_seconds
+        self._lock = threading.Lock()
+        self._attempts = {}
+        self._next_cleanup = 0.0
+
+    def hit(self, key: str, now: float | None = None) -> int:
+        """Record an attempt; return 0 if it is allowed, else the seconds until the next one is.
+
+        Refused attempts are not recorded, so retrying does not prolong the block.
+        """
+        with self._lock:
+            if now is None:
+                now = time.monotonic()
+            cutoff = now - self.window_seconds
+            if now >= self._next_cleanup:
+                # Forget idle keys, so the dictionary cannot grow without bound.
+                self._attempts = {k: v for k, v in self._attempts.items() if v[-1] > cutoff}
+                self._next_cleanup = now + self.window_seconds
+
+            attempts = self._attempts.setdefault(key, deque())
+            while attempts and attempts[0] <= cutoff:
+                attempts.popleft()
+            if len(attempts) >= self.max_attempts:
+                return max(1, math.ceil(attempts[0] - cutoff))
+            attempts.append(now)
+            return 0
+
+    def reset(self) -> None:
+        """Forget all attempts."""
+        with self._lock:
+            self._attempts.clear()
+            self._next_cleanup = 0.0
+
+
+login_limiter = SlidingWindowRateLimiter(LOGIN_MAX_ATTEMPTS, LOGIN_WINDOW_SECONDS)
 
 
 def _is_safe_redirect_url(target: str) -> bool:
@@ -307,6 +359,14 @@ def login():
     if request.method == "POST":
         username = (request.form.get("username") or "").strip()
         password = request.form.get("password") or ""
+
+        # Successful logins count too: otherwise logging in to an own account between
+        # guesses would reset the limit.
+        retry_after = login_limiter.hit(request.remote_addr or "")
+        if retry_after:
+            flash(f"Too many login attempts. Try again in {retry_after} seconds.", "danger")
+            page = render_template("auth/login.html", username=username, next_url=next_url)
+            return page, 429, {"Retry-After": str(retry_after)}
 
         try:
             db_user = fetch_one(GET_USER_BY_USERNAME_SQL, (username,))

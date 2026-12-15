@@ -323,6 +323,7 @@
     <div class="modal-dialog modal-dialog-centered">
         <div class="modal-content">
             <form id="quickRestockForm" method="post" action="">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                 <input type="hidden" name="next" value="/">
                 <div class="modal-header">
                     <h2 class="modal-title fs-5" id="quickRestockModalLabel">

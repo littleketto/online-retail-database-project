@@ -40,6 +40,7 @@
             </div>
             <div class="card-body">
                 <form method="post" action="{{ url_for('auth.profile') }}" class="needs-validation" novalidate>
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                     <div class="mb-3">
                         <label for="current_password" class="form-label">Current Password <span class="text-danger">*</span></label>
                         <input type="password" id="current_password" name="current_password" required
@@ -50,16 +51,16 @@
 
                     <div class="mb-3">
                         <label for="new_password" class="form-label">New Password <span class="text-danger">*</span></label>
-                        <input type="password" id="new_password" name="new_password" minlength="6" required
+                        <input type="password" id="new_password" name="new_password" minlength="8" required
                                autocomplete="new-password"
                                class="form-control{% if errors.get('new_password') %} is-invalid{% endif %}">
-                        <div class="form-text">Minimum 6 characters.</div>
-                        <div class="invalid-feedback">{{ errors.get("new_password") or "New password must be at least 6 characters." }}</div>
+                        <div class="form-text">Minimum 8 characters.</div>
+                        <div class="invalid-feedback">{{ errors.get("new_password") or "New password must be at least 8 characters." }}</div>
                     </div>
 
                     <div class="mb-4">
                         <label for="confirm_password" class="form-label">Confirm New Password <span class="text-danger">*</span></label>
-                        <input type="password" id="confirm_password" name="confirm_password" minlength="6" required
+                        <input type="password" id="confirm_password" name="confirm_password" minlength="8" required
                                autocomplete="new-password"
                                class="form-control{% if errors.get('confirm_password') %} is-invalid{% endif %}">
                         <div class="invalid-feedback">{{ errors.get("confirm_password") or "Please confirm your new password." }}</div>

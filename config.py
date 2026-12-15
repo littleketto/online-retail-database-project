@@ -55,6 +55,12 @@ class Config:
     # Off unless explicitly enabled: the Werkzeug debugger exposes source code and a console.
     DEBUG = os.getenv("FLASK_DEBUG", "False").strip().lower() in ("true", "1", "yes")
 
+    # Browsers must not attach the session cookie to cross-site POSTs or expose it to scripts
+    SESSION_COOKIE_SAMESITE = "Lax"
+    SESSION_COOKIE_HTTPONLY = True
+    # Only the tests turn this off
+    CSRF_ENABLED = True
+
     # PostgreSQL Connection Settings
     DB_HOST = os.getenv("POSTGRES_HOST", "localhost")
     DB_PORT = int(os.getenv("POSTGRES_PORT", "5432"))
