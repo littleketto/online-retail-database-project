@@ -48,16 +48,16 @@
 - [x] **26.** `feat(customers): implement customer list view with pagination and search bar`
 - [x] **27.** `feat(customers): implement customer creation form with server-side validation`
 - [x] **28.** `feat(customers): implement customer update route and pre-filled edit form`
-- [ ] **29.** `feat(customers): implement customer delete endpoint with constraint safety`
-- [ ] **30.** `feat(customers): add customer detail view showing order history and total spent`
+- [x] **29.** `feat(customers): implement customer delete endpoint with constraint safety`
+- [x] **30.** `feat(customers): add customer detail view showing order history and total spent`
 
 ---
 
 ## Phase 5: Orders Module (Owner: Member 1)
-- [ ] **31.** `feat(orders): write raw SQL queries for order aggregation and join with customers`
-- [ ] **32.** `feat(orders): implement orders table view with status filtering`
-- [ ] **33.** `feat(orders): create new order placement form with customer dropdown selection`
-- [ ] **34.** `feat(orders): implement order status update route with radio button selector`
+- [x] **31.** `feat(orders): write raw SQL queries for order aggregation and join with customers`
+- [x] **32.** `feat(orders): implement orders table view with status filtering`
+- [x] **33.** `feat(orders): create new order placement form with customer dropdown selection`
+- [x] **34.** `feat(orders): implement order status update route with radio button selector`
 - [ ] **35.** `feat(orders): implement order cancellation/deletion logic with safety checks`
 - [ ] **36.** `feat(orders): build invoice printable view showing order summary and customer info`
 
