@@ -1,0 +1,108 @@
+"""Orders module: raw SQL queries and Flask routes for the orders table."""
+from db import fetch_all, fetch_one
+
+ORDERS_PER_PAGE = 20
+
+# Values allowed by the CHECK constraints in sql/schema.sql
+ORDER_STATUSES = ("Pending", "Processing", "Shipped", "Delivered", "Cancelled")
+PAYMENT_METHODS = ("Credit Card", "Bank Transfer", "PayPal")
+
+
+# ---------------------------------------------------------------------------
+# Raw SQL queries
+# ---------------------------------------------------------------------------
+
+# Optional status filter plus free-text search on invoice number, customer ID,
+# customer name or email; empty values disable a filter
+ORDER_FILTER = (
+    "(%(status)s = '' OR o.order_status = %(status)s) "
+    "AND (%(search)s = '' "
+    "OR o.invoice_no ILIKE %(pattern)s "
+    "OR CAST(o.customer_id AS TEXT) = %(search)s "
+    "OR CONCAT(c.first_name, ' ', c.last_name) ILIKE %(pattern)s "
+    "OR c.email ILIKE %(pattern)s)"
+)
+
+COUNT_ORDERS_SQL = (
+    "SELECT COUNT(*) AS total "
+    "FROM orders o JOIN customers c ON c.customer_id = o.customer_id "
+    "WHERE " + ORDER_FILTER
+)
+
+# One row per order with its customer and aggregated item totals
+LIST_ORDERS_SQL = (
+    "SELECT o.order_id, o.invoice_no, o.order_date, o.order_status, o.payment_method, o.total_amount, "
+    "c.customer_id, c.first_name, c.last_name, c.country, "
+    "COUNT(oi.item_id) AS item_count, COALESCE(SUM(oi.quantity), 0) AS unit_count "
+    "FROM orders o "
+    "JOIN customers c ON c.customer_id = o.customer_id "
+    "LEFT JOIN order_items oi ON oi.order_id = o.order_id "
+    "WHERE " + ORDER_FILTER + " "
+    "GROUP BY o.order_id, c.customer_id "
+    "ORDER BY o.order_date DESC, o.order_id DESC "
+    "LIMIT %(limit)s OFFSET %(offset)s"
+)
+
+STATUS_SUMMARY_SQL = (
+    "SELECT order_status, COUNT(*) AS order_count, COALESCE(SUM(total_amount), 0) AS revenue "
+    "FROM orders GROUP BY order_status"
+)
+
+GET_ORDER_SQL = (
+    "SELECT o.order_id, o.customer_id, o.invoice_no, o.order_date, o.order_status, o.payment_method, "
+    "o.shipping_address, o.total_amount, "
+    "c.first_name, c.last_name, c.email, c.phone, c.city, c.country "
+    "FROM orders o JOIN customers c ON c.customer_id = o.customer_id "
+    "WHERE o.order_id = %s"
+)
+
+ORDER_ITEMS_SQL = (
+    "SELECT oi.item_id, oi.quantity, oi.unit_price, oi.discount_rate, oi.line_total, oi.item_notes, "
+    "p.product_id, p.stock_code, p.product_name "
+    "FROM order_items oi JOIN products p ON p.product_id = oi.product_id "
+    "WHERE oi.order_id = %s "
+    "ORDER BY oi.item_id"
+)
+
+
+def _filter_params(search: str, status: str) -> dict:
+    """Build parameters for ORDER_FILTER, escaping LIKE wildcards typed by the user."""
+    search = (search or "").strip()
+    escaped = search.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return {
+        "search": search,
+        "pattern": f"%{escaped}%",
+        "status": status if status in ORDER_STATUSES else "",
+    }
+
+
+def count_orders(search: str = "", status: str = "") -> int:
+    """Return how many orders match the search text and status filter."""
+    return fetch_one(COUNT_ORDERS_SQL, _filter_params(search, status))["total"]
+
+
+def search_orders(search: str = "", status: str = "", page: int = 1,
+                  per_page: int = ORDERS_PER_PAGE) -> list:
+    """Return one page of orders (newest first) joined with customers and item totals."""
+    params = _filter_params(search, status)
+    params["limit"] = per_page
+    params["offset"] = (max(page, 1) - 1) * per_page
+    return fetch_all(LIST_ORDERS_SQL, params)
+
+
+def status_summary() -> dict:
+    """Return {status: {"order_count": n, "revenue": amount}} for every order status."""
+    summary = {status: {"order_count": 0, "revenue": 0} for status in ORDER_STATUSES}
+    for row in fetch_all(STATUS_SUMMARY_SQL):
+        summary[row["order_status"]] = {"order_count": row["order_count"], "revenue": row["revenue"]}
+    return summary
+
+
+def get_order(order_id: int):
+    """Return one order with its customer's details, or None if it does not exist."""
+    return fetch_one(GET_ORDER_SQL, (order_id,))
+
+
+def get_order_items(order_id: int) -> list:
+    """Return the order's line items with product details."""
+    return fetch_all(ORDER_ITEMS_SQL, (order_id,))
