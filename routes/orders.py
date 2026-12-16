@@ -4,7 +4,7 @@ from decimal import Decimal, InvalidOperation
 from math import ceil
 import re
 
-from flask import Blueprint, flash, redirect, render_template, request, url_for
+from flask import Blueprint, abort, flash, redirect, render_template, request, url_for
 from psycopg2 import errors
 
 from db import execute_query, fetch_all, fetch_one
@@ -90,6 +90,8 @@ INSERT_ORDER_SQL = (
     "%(shipping_address)s, %(total_amount)s) "
     "RETURNING order_id"
 )
+
+UPDATE_ORDER_STATUS_SQL = "UPDATE orders SET order_status = %s WHERE order_id = %s"
 
 
 def _filter_params(search: str, status: str) -> dict:
@@ -256,4 +258,31 @@ def create_order():
         customers=fetch_all(CUSTOMER_OPTIONS_SQL),
         statuses=ORDER_STATUSES,
         payment_methods=PAYMENT_METHODS,
+    )
+
+
+@orders_bp.route("/<int:order_id>/status", methods=["GET", "POST"])
+def update_order_status(order_id: int):
+    """Change an order's status with a radio button selector."""
+    order = get_order(order_id)
+    if order is None:
+        abort(404)
+
+    if request.method == "POST":
+        new_status = request.form.get("order_status", "")
+        if new_status not in ORDER_STATUSES:
+            flash("Select a valid status.", "danger")
+        elif new_status == order["order_status"]:
+            flash(f"Order {order['invoice_no']} is already {new_status}.", "info")
+            return redirect(url_for("orders.list_orders"))
+        else:
+            execute_query(UPDATE_ORDER_STATUS_SQL, (new_status, order_id))
+            flash(f"Order {order['invoice_no']} changed from {order['order_status']} to {new_status}.", "success")
+            return redirect(url_for("orders.list_orders"))
+
+    return render_template(
+        "orders/status.html",
+        order=order,
+        item_count=len(get_order_items(order_id)),
+        statuses=ORDER_STATUSES,
     )
