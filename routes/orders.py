@@ -1,9 +1,13 @@
 """Orders module: raw SQL queries and Flask routes for the orders table."""
+from datetime import datetime
+from decimal import Decimal, InvalidOperation
 from math import ceil
+import re
 
-from flask import Blueprint, render_template, request
+from flask import Blueprint, flash, redirect, render_template, request, url_for
+from psycopg2 import errors
 
-from db import fetch_all, fetch_one
+from db import execute_query, fetch_all, fetch_one
 
 orders_bp = Blueprint("orders", __name__, url_prefix="/orders")
 
@@ -70,6 +74,23 @@ ORDER_ITEMS_SQL = (
     "ORDER BY oi.item_id"
 )
 
+CUSTOMER_OPTIONS_SQL = (
+    "SELECT customer_id, first_name, last_name, city, country "
+    "FROM customers ORDER BY last_name, first_name, customer_id"
+)
+
+CUSTOMER_EXISTS_SQL = "SELECT customer_id FROM customers WHERE customer_id = %s"
+
+INVOICE_TAKEN_SQL = "SELECT 1 AS taken FROM orders WHERE invoice_no = %s"
+
+INSERT_ORDER_SQL = (
+    "INSERT INTO orders "
+    "(customer_id, invoice_no, order_date, order_status, payment_method, shipping_address, total_amount) "
+    "VALUES (%(customer_id)s, %(invoice_no)s, %(order_date)s, %(order_status)s, %(payment_method)s, "
+    "%(shipping_address)s, %(total_amount)s) "
+    "RETURNING order_id"
+)
+
 
 def _filter_params(search: str, status: str) -> dict:
     """Build parameters for ORDER_FILTER, escaping LIKE wildcards typed by the user."""
@@ -115,6 +136,70 @@ def get_order_items(order_id: int) -> list:
 
 
 # ---------------------------------------------------------------------------
+# Form validation
+# ---------------------------------------------------------------------------
+
+INVOICE_PATTERN = re.compile(r"^[A-Z0-9-]{1,20}$")
+MAX_TOTAL_AMOUNT = Decimal("99999999.99")  # NUMERIC(10, 2)
+
+
+def generate_invoice_no() -> str:
+    """Invoice number for orders created in the app, e.g. W261216153045 (dataset ones are numeric)."""
+    return "W" + datetime.now().strftime("%y%m%d%H%M%S")
+
+
+def validate_order_form(form):
+    """Clean and validate the new-order form. Returns (data, errors)."""
+    data, form_errors = {}, {}
+
+    customer_id = (form.get("customer_id") or "").strip()
+    if not customer_id.isdigit():
+        form_errors["customer_id"] = "Select a customer."
+    elif fetch_one(CUSTOMER_EXISTS_SQL, (int(customer_id),)) is None:
+        form_errors["customer_id"] = "The selected customer does not exist."
+    data["customer_id"] = int(customer_id) if customer_id.isdigit() else None
+
+    invoice_no = (form.get("invoice_no") or "").strip().upper() or generate_invoice_no()
+    if not INVOICE_PATTERN.match(invoice_no):
+        form_errors["invoice_no"] = "Use up to 20 letters, digits or dashes."
+    elif fetch_one(INVOICE_TAKEN_SQL, (invoice_no,)):
+        form_errors["invoice_no"] = f"Invoice {invoice_no} already exists."
+    data["invoice_no"] = invoice_no
+
+    order_date = (form.get("order_date") or "").strip()
+    try:
+        data["order_date"] = datetime.fromisoformat(order_date) if order_date else datetime.now().replace(microsecond=0)
+    except ValueError:
+        form_errors["order_date"] = "Enter a valid date and time."
+        data["order_date"] = order_date
+
+    data["order_status"] = form.get("order_status") or "Pending"
+    if data["order_status"] not in ORDER_STATUSES:
+        form_errors["order_status"] = "Select a valid status."
+
+    data["payment_method"] = form.get("payment_method") or ""
+    if data["payment_method"] not in PAYMENT_METHODS:
+        form_errors["payment_method"] = "Select a payment method."
+
+    data["shipping_address"] = (form.get("shipping_address") or "").strip()
+    if not data["shipping_address"]:
+        form_errors["shipping_address"] = "Shipping address is required."
+    elif len(data["shipping_address"]) > 500:
+        form_errors["shipping_address"] = "Shipping address must be at most 500 characters."
+
+    total_amount = (form.get("total_amount") or "0").strip()
+    try:
+        data["total_amount"] = Decimal(total_amount).quantize(Decimal("0.01"))
+        if data["total_amount"] < 0 or data["total_amount"] > MAX_TOTAL_AMOUNT:
+            form_errors["total_amount"] = "Total must be between 0 and 99,999,999.99."
+    except InvalidOperation:
+        form_errors["total_amount"] = "Enter a valid amount."
+        data["total_amount"] = total_amount
+
+    return data, form_errors
+
+
+# ---------------------------------------------------------------------------
 # Routes
 # ---------------------------------------------------------------------------
 
@@ -142,4 +227,33 @@ def list_orders():
         page=page,
         total=total,
         total_pages=total_pages,
+    )
+
+
+@orders_bp.route("/new", methods=["GET", "POST"])
+def create_order():
+    """New order form with a customer dropdown."""
+    form_data, form_errors = {}, {}
+    if request.method == "POST":
+        form_data, form_errors = validate_order_form(request.form)
+        if not form_errors:
+            try:
+                created = execute_query(INSERT_ORDER_SQL, form_data, returning=True)
+            except errors.UniqueViolation:
+                form_errors["invoice_no"] = f"Invoice {form_data['invoice_no']} already exists."
+            else:
+                flash(f"Order {form_data['invoice_no']} (#{created['order_id']}) was created.", "success")
+                return redirect(url_for("orders.list_orders"))
+        flash("Please fix the highlighted fields.", "danger")
+    else:
+        # Allow /orders/new?customer_id=12346 to preselect a customer
+        form_data["customer_id"] = request.args.get("customer_id", type=int)
+
+    return render_template(
+        "orders/form.html",
+        order=form_data,
+        errors=form_errors,
+        customers=fetch_all(CUSTOMER_OPTIONS_SQL),
+        statuses=ORDER_STATUSES,
+        payment_methods=PAYMENT_METHODS,
     )
