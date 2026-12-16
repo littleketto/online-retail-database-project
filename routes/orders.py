@@ -1,5 +1,11 @@
 """Orders module: raw SQL queries and Flask routes for the orders table."""
+from math import ceil
+
+from flask import Blueprint, render_template, request
+
 from db import fetch_all, fetch_one
+
+orders_bp = Blueprint("orders", __name__, url_prefix="/orders")
 
 ORDERS_PER_PAGE = 20
 
@@ -106,3 +112,34 @@ def get_order(order_id: int):
 def get_order_items(order_id: int) -> list:
     """Return the order's line items with product details."""
     return fetch_all(ORDER_ITEMS_SQL, (order_id,))
+
+
+# ---------------------------------------------------------------------------
+# Routes
+# ---------------------------------------------------------------------------
+
+@orders_bp.route("/")
+def list_orders():
+    """Paginated order table with status filter tabs and search."""
+    search = request.args.get("q", "").strip()
+    status = request.args.get("status", "")
+    if status not in ORDER_STATUSES:
+        status = ""
+
+    total = count_orders(search, status)
+    total_pages = max(1, ceil(total / ORDERS_PER_PAGE))
+    page = min(max(request.args.get("page", 1, type=int), 1), total_pages)
+    summary = status_summary()
+
+    return render_template(
+        "orders/list.html",
+        orders=search_orders(search, status, page, ORDERS_PER_PAGE),
+        search=search,
+        status=status,
+        statuses=ORDER_STATUSES,
+        summary=summary,
+        all_count=sum(item["order_count"] for item in summary.values()),
+        page=page,
+        total=total,
+        total_pages=total_pages,
+    )
