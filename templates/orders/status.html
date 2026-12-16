@@ -1,0 +1,75 @@
+{% extends "base.html" %}
+
+{% block title %}Order {{ order.invoice_no }} status{% endblock %}
+
+{% block content %}
+{% set descriptions = {
+    "Pending": "Order received, payment or confirmation still outstanding.",
+    "Processing": "Payment confirmed and the order is being prepared.",
+    "Shipped": "Handed over to the carrier.",
+    "Delivered": "Received by the customer.",
+    "Cancelled": "Order cancelled; it no longer counts towards revenue.",
+} %}
+<nav aria-label="breadcrumb">
+    <ol class="breadcrumb small mb-2">
+        <li class="breadcrumb-item"><a href="{{ url_for('orders.list_orders') }}">Orders</a></li>
+        <li class="breadcrumb-item active" aria-current="page">{{ order.invoice_no }}</li>
+    </ol>
+</nav>
+<h1 class="h3 mb-3">Update status of order {{ order.invoice_no }}</h1>
+
+<div class="row g-3">
+    <div class="col-lg-5">
+        <div class="card card-shadow h-100">
+            <div class="card-body">
+                <h2 class="h6 text-muted text-uppercase mb-3">Order summary</h2>
+                <dl class="row small mb-0">
+                    <dt class="col-5 fw-normal text-muted">Customer</dt>
+                    <dd class="col-7">
+                        <a href="{{ url_for('customers.customer_detail', customer_id=order.customer_id) }}" class="text-decoration-none">
+                            {{ order.first_name }} {{ order.last_name }}</a>
+                    </dd>
+                    <dt class="col-5 fw-normal text-muted">Order date</dt>
+                    <dd class="col-7">{{ order.order_date.strftime("%d %b %Y %H:%M") }}</dd>
+                    <dt class="col-5 fw-normal text-muted">Items</dt>
+                    <dd class="col-7">{{ item_count }}</dd>
+                    <dt class="col-5 fw-normal text-muted">Total</dt>
+                    <dd class="col-7">£{{ "{:,.2f}".format(order.total_amount) }}</dd>
+                    <dt class="col-5 fw-normal text-muted">Payment</dt>
+                    <dd class="col-7">{{ order.payment_method }}</dd>
+                    <dt class="col-5 fw-normal text-muted">Current status</dt>
+                    <dd class="col-7 mb-0">
+                        <span class="badge-status badge-status-{{ order.order_status|lower|replace(' ', '-') }}">{{ order.order_status }}</span>
+                    </dd>
+                </dl>
+            </div>
+        </div>
+    </div>
+    <div class="col-lg-7">
+        <div class="card card-shadow">
+            <div class="card-body">
+                <h2 class="h6 text-muted text-uppercase mb-3">New status</h2>
+                <form method="post">
+                    <div class="list-group mb-3" role="radiogroup" aria-label="Order status">
+                        {% for item in statuses %}
+                        <label class="list-group-item d-flex gap-3 align-items-start" for="status-{{ loop.index }}">
+                            <input class="form-check-input flex-shrink-0 mt-1" type="radio" name="order_status"
+                                   id="status-{{ loop.index }}" value="{{ item }}"{% if item == order.order_status %} checked{% endif %}>
+                            <span>
+                                <span class="badge-status badge-status-{{ item|lower|replace(' ', '-') }}">{{ item }}</span>
+                                {% if item == order.order_status %}<span class="text-muted small ms-1">(current)</span>{% endif %}
+                                <span class="d-block text-muted small mt-1">{{ descriptions[item] }}</span>
+                            </span>
+                        </label>
+                        {% endfor %}
+                    </div>
+                    <div class="d-flex justify-content-end gap-2">
+                        <a href="{{ url_for('orders.list_orders') }}" class="btn btn-outline-secondary">Back</a>
+                        <button type="submit" class="btn btn-primary"><i class="bi bi-check-lg me-1"></i>Save status</button>
+                    </div>
+                </form>
+            </div>
+        </div>
+    </div>
+</div>
+{% endblock %}
