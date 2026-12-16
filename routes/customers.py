@@ -73,6 +73,10 @@ UPDATE_CUSTOMER_SQL = (
     "WHERE customer_id = %(customer_id)s"
 )
 
+CUSTOMER_ORDER_COUNT_SQL = "SELECT COUNT(*) AS total FROM orders WHERE customer_id = %s"
+
+DELETE_CUSTOMER_SQL = "DELETE FROM customers WHERE customer_id = %s"
+
 
 def _search_params(search: str) -> dict:
     """Build parameters for SEARCH_CONDITION, escaping LIKE wildcards typed by the user."""
@@ -214,3 +218,30 @@ def edit_customer(customer_id: int):
     return render_template(
         "customers/form.html", customer=form_data, errors=form_errors, customer_id=customer_id
     )
+
+
+@customers_bp.route("/<int:customer_id>/delete", methods=["POST"])
+def delete_customer(customer_id: int):
+    """Delete a customer unless they still have orders (orders.customer_id is ON DELETE RESTRICT)."""
+    customer = get_customer(customer_id)
+    if customer is None:
+        flash(f"Customer #{customer_id} does not exist.", "warning")
+        return redirect(url_for("customers.list_customers"))
+
+    order_count = fetch_one(CUSTOMER_ORDER_COUNT_SQL, (customer_id,))["total"]
+    if order_count:
+        flash(
+            f"Customer #{customer_id} has {order_count} order{'s' if order_count != 1 else ''} "
+            "and cannot be deleted. Delete their orders first.",
+            "danger",
+        )
+        return redirect(url_for("customers.list_customers"))
+
+    try:
+        # The customer's reviews are removed too (reviews.customer_id is ON DELETE CASCADE)
+        execute_query(DELETE_CUSTOMER_SQL, (customer_id,))
+    except errors.ForeignKeyViolation:
+        flash(f"Customer #{customer_id} is still referenced by other records and was not deleted.", "danger")
+    else:
+        flash(f"Customer #{customer_id} ({customer['first_name']} {customer['last_name']}) was deleted.", "success")
+    return redirect(url_for("customers.list_customers"))
