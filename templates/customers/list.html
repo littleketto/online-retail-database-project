@@ -59,7 +59,10 @@
                 {% for customer in customers %}
                 <tr>
                     <td class="text-muted">#{{ customer.customer_id }}</td>
-                    <td class="fw-semibold text-nowrap">{{ customer.first_name }} {{ customer.last_name }}</td>
+                    <td class="fw-semibold text-nowrap">
+                        <a href="{{ url_for('customers.customer_detail', customer_id=customer.customer_id) }}"
+                           class="text-reset text-decoration-none">{{ customer.first_name }} {{ customer.last_name }}</a>
+                    </td>
                     <td><a href="mailto:{{ customer.email }}" class="text-decoration-none">{{ customer.email }}</a></td>
                     <td class="text-nowrap">{{ customer.phone or "—" }}</td>
                     <td>{% if customer.city %}{{ customer.city }}, {% endif %}{{ customer.country }}</td>
