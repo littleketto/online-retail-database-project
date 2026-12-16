@@ -64,6 +64,7 @@
                     <th class="text-end">Total</th>
                     <th>Payment</th>
                     <th>Status</th>
+                    <th class="text-end">Actions</th>
                 </tr>
             </thead>
             <tbody>
@@ -80,6 +81,12 @@
                     <td class="text-end text-nowrap">£{{ "{:,.2f}".format(order.total_amount) }}</td>
                     <td class="text-nowrap">{{ order.payment_method }}</td>
                     <td><span class="badge-status badge-status-{{ order.order_status|lower|replace(' ', '-') }}">{{ order.order_status }}</span></td>
+                    <td class="text-end text-nowrap">
+                        <a href="{{ url_for('orders.update_order_status', order_id=order.order_id) }}"
+                           class="btn btn-sm btn-outline-primary" title="Change status">
+                            <i class="bi bi-arrow-repeat"></i>
+                        </a>
+                    </td>
                 </tr>
                 {% endfor %}
             </tbody>
