@@ -70,6 +70,12 @@
                            class="btn btn-sm btn-outline-secondary" title="Edit customer">
                             <i class="bi bi-pencil"></i><span class="d-none d-lg-inline ms-1">Edit</span>
                         </a>
+                        <button type="button" class="btn btn-sm btn-outline-danger" title="Delete customer"
+                                data-bs-toggle="modal" data-bs-target="#deleteConfirmModal"
+                                data-delete-url="{{ url_for('customers.delete_customer', customer_id=customer.customer_id) }}"
+                                data-item-name="customer #{{ customer.customer_id }} ({{ customer.first_name }} {{ customer.last_name }})">
+                            <i class="bi bi-trash"></i><span class="d-none d-lg-inline ms-1">Delete</span>
+                        </button>
                     </td>
                 </tr>
                 {% endfor %}
@@ -107,4 +113,5 @@
     </div>
 </div>
 {% endif %}
+{% include "partials/_delete_modal.html" %}
 {% endblock %}
