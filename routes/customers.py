@@ -77,6 +77,25 @@ CUSTOMER_ORDER_COUNT_SQL = "SELECT COUNT(*) AS total FROM orders WHERE customer_
 
 DELETE_CUSTOMER_SQL = "DELETE FROM customers WHERE customer_id = %s"
 
+# Cancelled orders are listed in the history but excluded from the spending totals
+CUSTOMER_STATS_SQL = (
+    "SELECT COUNT(*) AS order_count, "
+    "COUNT(*) FILTER (WHERE order_status <> 'Cancelled') AS paid_order_count, "
+    "COALESCE(SUM(total_amount) FILTER (WHERE order_status <> 'Cancelled'), 0) AS total_spent, "
+    "MIN(order_date) AS first_order_date, MAX(order_date) AS last_order_date "
+    "FROM orders WHERE customer_id = %s"
+)
+
+CUSTOMER_ORDERS_SQL = (
+    "SELECT o.order_id, o.invoice_no, o.order_date, o.order_status, o.payment_method, "
+    "o.total_amount, COUNT(oi.item_id) AS item_count "
+    "FROM orders o "
+    "LEFT JOIN order_items oi ON oi.order_id = o.order_id "
+    "WHERE o.customer_id = %s "
+    "GROUP BY o.order_id "
+    "ORDER BY o.order_date DESC, o.order_id DESC"
+)
+
 
 def _search_params(search: str) -> dict:
     """Build parameters for SEARCH_CONDITION, escaping LIKE wildcards typed by the user."""
@@ -245,3 +264,18 @@ def delete_customer(customer_id: int):
     else:
         flash(f"Customer #{customer_id} ({customer['first_name']} {customer['last_name']}) was deleted.", "success")
     return redirect(url_for("customers.list_customers"))
+
+
+@customers_bp.route("/<int:customer_id>")
+def customer_detail(customer_id: int):
+    """Customer profile with order history and spending summary."""
+    customer = get_customer(customer_id)
+    if customer is None:
+        abort(404)
+
+    return render_template(
+        "customers/detail.html",
+        customer=customer,
+        stats=fetch_one(CUSTOMER_STATS_SQL, (customer_id,)),
+        orders=fetch_all(CUSTOMER_ORDERS_SQL, (customer_id,)),
+    )
