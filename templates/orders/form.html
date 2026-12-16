@@ -1,0 +1,112 @@
+{% extends "base.html" %}
+
+{% block title %}New order{% endblock %}
+
+{% block content %}
+<nav aria-label="breadcrumb">
+    <ol class="breadcrumb small mb-2">
+        <li class="breadcrumb-item"><a href="{{ url_for('orders.list_orders') }}">Orders</a></li>
+        <li class="breadcrumb-item active" aria-current="page">New</li>
+    </ol>
+</nav>
+<h1 class="h3 mb-3">New order</h1>
+
+<div class="card card-shadow">
+    <div class="card-body p-4">
+        <form method="post" class="needs-validation" novalidate>
+            <div class="row g-3">
+                <div class="col-md-8">
+                    <label for="customer_id" class="form-label">Customer <span class="text-danger">*</span></label>
+                    <select id="customer_id" name="customer_id" required
+                            class="form-select{% if errors.get('customer_id') %} is-invalid{% endif %}">
+                        <option value="">Select a customer&hellip;</option>
+                        {% for customer in customers %}
+                        <option value="{{ customer.customer_id }}"
+                                data-address="{{ customer.city ~ ', ' if customer.city }}{{ customer.country }}"
+                                {%- if customer.customer_id == order.get('customer_id') %} selected{% endif %}>
+                            {{ customer.last_name }}, {{ customer.first_name }} (#{{ customer.customer_id }}, {{ customer.country }})
+                        </option>
+                        {% endfor %}
+                    </select>
+                    <div class="invalid-feedback">{{ errors.get("customer_id") or "" }}</div>
+                </div>
+                <div class="col-md-4">
+                    <label for="invoice_no" class="form-label">Invoice number</label>
+                    <input type="text" id="invoice_no" name="invoice_no" maxlength="20"
+                           value="{{ order.get('invoice_no') or '' }}" placeholder="Generated if left empty"
+                           class="form-control text-uppercase{% if errors.get('invoice_no') %} is-invalid{% endif %}">
+                    <div class="invalid-feedback">{{ errors.get("invoice_no") or "" }}</div>
+                </div>
+
+                <div class="col-md-4">
+                    <label for="order_date" class="form-label">Order date</label>
+                    <input type="datetime-local" id="order_date" name="order_date"
+                           value="{{ order.order_date.strftime('%Y-%m-%dT%H:%M') if order.get('order_date') is not string and order.get('order_date') else order.get('order_date') or '' }}"
+                           class="form-control{% if errors.get('order_date') %} is-invalid{% endif %}">
+                    <div class="form-text">Leave empty for the current time.</div>
+                    <div class="invalid-feedback">{{ errors.get("order_date") or "" }}</div>
+                </div>
+                <div class="col-md-4">
+                    <label for="payment_method" class="form-label">Payment method <span class="text-danger">*</span></label>
+                    <select id="payment_method" name="payment_method" required
+                            class="form-select{% if errors.get('payment_method') %} is-invalid{% endif %}">
+                        <option value="">Select&hellip;</option>
+                        {% for method in payment_methods %}
+                        <option value="{{ method }}"{% if method == order.get('payment_method') %} selected{% endif %}>{{ method }}</option>
+                        {% endfor %}
+                    </select>
+                    <div class="invalid-feedback">{{ errors.get("payment_method") or "" }}</div>
+                </div>
+                <div class="col-md-4">
+                    <label for="order_status" class="form-label">Status</label>
+                    <select id="order_status" name="order_status"
+                            class="form-select{% if errors.get('order_status') %} is-invalid{% endif %}">
+                        {% for item in statuses %}
+                        <option value="{{ item }}"{% if item == (order.get('order_status') or 'Pending') %} selected{% endif %}>{{ item }}</option>
+                        {% endfor %}
+                    </select>
+                    <div class="invalid-feedback">{{ errors.get("order_status") or "" }}</div>
+                </div>
+
+                <div class="col-md-8">
+                    <label for="shipping_address" class="form-label">Shipping address <span class="text-danger">*</span></label>
+                    <textarea id="shipping_address" name="shipping_address" rows="3" maxlength="500" required
+                              class="form-control{% if errors.get('shipping_address') %} is-invalid{% endif %}"
+                              placeholder="Street, city, country">{{ order.get('shipping_address') or '' }}</textarea>
+                    <div class="invalid-feedback">{{ errors.get("shipping_address") or "" }}</div>
+                </div>
+                <div class="col-md-4">
+                    <label for="total_amount" class="form-label">Total amount</label>
+                    <div class="input-group">
+                        <span class="input-group-text">£</span>
+                        <input type="number" id="total_amount" name="total_amount" min="0" max="99999999.99" step="0.01"
+                               value="{{ order.get('total_amount') if order.get('total_amount') is not none else '0.00' }}"
+                               class="form-control{% if errors.get('total_amount') %} is-invalid{% endif %}">
+                        <div class="invalid-feedback">{{ errors.get("total_amount") or "" }}</div>
+                    </div>
+                    <div class="form-text">Use 0.00 if the items will be added later.</div>
+                </div>
+            </div>
+            <div class="d-flex justify-content-end gap-2 mt-4">
+                <a href="{{ url_for('orders.list_orders') }}" class="btn btn-outline-secondary">Cancel</a>
+                <button type="submit" class="btn btn-primary">
+                    <i class="bi bi-check-lg me-1"></i>Create order
+                </button>
+            </div>
+        </form>
+    </div>
+</div>
+{% endblock %}
+
+{% block extra_scripts %}
+<script>
+    // Prefill an empty shipping address with the selected customer's city and country
+    document.getElementById("customer_id").addEventListener("change", function () {
+        var address = document.getElementById("shipping_address");
+        var option = this.options[this.selectedIndex];
+        if (!address.value.trim() && option && option.dataset.address) {
+            address.value = option.dataset.address;
+        }
+    });
+</script>
+{% endblock %}
