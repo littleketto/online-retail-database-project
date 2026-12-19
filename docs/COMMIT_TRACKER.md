@@ -64,7 +64,7 @@
 ---
 
 ## Phase 6: Categories Module (Owner: Member 2)
-- [ ] **37.** `feat(categories): write raw SQL queries for category catalog and product count`
+- [x] **37.** `feat(categories): write raw SQL queries for category catalog and product count`
 - [ ] **38.** `feat(categories): implement category list table with department grouping`
 - [ ] **39.** `feat(categories): create category creation form with tax rate and display order`
 - [ ] **40.** `feat(categories): implement category edit form with active/passive checkbox`
