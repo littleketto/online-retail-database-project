@@ -74,6 +74,12 @@ ORDER_ITEMS_SQL = (
     "ORDER BY oi.item_id"
 )
 
+ORDER_SHIPMENTS_SQL = (
+    "SELECT shipment_id, carrier_name, tracking_number, shipping_date, "
+    "estimated_delivery, shipping_cost, shipment_status "
+    "FROM shipments WHERE order_id = %s ORDER BY shipping_date DESC, shipment_id DESC"
+)
+
 CUSTOMER_OPTIONS_SQL = (
     "SELECT customer_id, first_name, last_name, city, country "
     "FROM customers ORDER BY last_name, first_name, customer_id"
@@ -348,3 +354,27 @@ def delete_order(order_id: int):
     else:
         flash(f"Order {order['invoice_no']} (#{order_id}) was deleted.", "success")
     return redirect(url_for("orders.list_orders"))
+
+
+@orders_bp.route("/<int:order_id>/invoice")
+def order_invoice(order_id: int):
+    """Printable invoice view showing order summary, line items, and customer details."""
+    order = get_order(order_id)
+    if order is None:
+        abort(404)
+
+    items = get_order_items(order_id)
+    shipments = fetch_all(ORDER_SHIPMENTS_SQL, (order_id,))
+    items_subtotal = sum((item["line_total"] for item in items), Decimal("0.00"))
+    shipping_total = sum((shipment["shipping_cost"] for shipment in shipments), Decimal("0.00"))
+    total_units = sum(item["quantity"] for item in items)
+
+    return render_template(
+        "orders/invoice.html",
+        order=order,
+        items=items,
+        shipments=shipments,
+        items_subtotal=items_subtotal,
+        shipping_total=shipping_total,
+        total_units=total_units,
+    )

@@ -59,7 +59,7 @@
 - [x] **33.** `feat(orders): create new order placement form with customer dropdown selection`
 - [x] **34.** `feat(orders): implement order status update route with radio button selector`
 - [x] **35.** `feat(orders): implement order cancellation/deletion logic with safety checks`
-- [ ] **36.** `feat(orders): build invoice printable view showing order summary and customer info`
+- [x] **36.** `feat(orders): build invoice printable view showing order summary and customer info`
 
 ---
 

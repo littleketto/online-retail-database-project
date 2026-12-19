@@ -143,3 +143,28 @@ body {
 .form-label .text-danger {
     font-weight: 600;
 }
+
+/* --- Print styles (Invoice view) ---------------------------------------- */
+
+@media print {
+    body {
+        background-color: #ffffff !important;
+    }
+
+    nav.navbar,
+    footer,
+    .toast-container,
+    .alert {
+        display: none !important;
+    }
+
+    main.container {
+        max-width: 100% !important;
+        padding: 0 !important;
+    }
+
+    .invoice-sheet {
+        border: none !important;
+        box-shadow: none !important;
+    }
+}

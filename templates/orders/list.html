@@ -70,7 +70,10 @@
             <tbody>
                 {% for order in orders %}
                 <tr>
-                    <td class="fw-semibold">{{ order.invoice_no }}</td>
+                    <td class="fw-semibold">
+                        <a href="{{ url_for('orders.order_invoice', order_id=order.order_id) }}"
+                           class="text-decoration-none">{{ order.invoice_no }}</a>
+                    </td>
                     <td class="text-nowrap">{{ order.order_date.strftime("%d %b %Y %H:%M") }}</td>
                     <td class="text-nowrap">
                         <a href="{{ url_for('customers.customer_detail', customer_id=order.customer_id) }}"
@@ -82,6 +85,10 @@
                     <td class="text-nowrap">{{ order.payment_method }}</td>
                     <td><span class="badge-status badge-status-{{ order.order_status|lower|replace(' ', '-') }}">{{ order.order_status }}</span></td>
                     <td class="text-end text-nowrap">
+                        <a href="{{ url_for('orders.order_invoice', order_id=order.order_id) }}"
+                           class="btn btn-sm btn-outline-secondary" title="View printable invoice">
+                            <i class="bi bi-printer"></i>
+                        </a>
                         <a href="{{ url_for('orders.update_order_status', order_id=order.order_id) }}"
                            class="btn btn-sm btn-outline-primary" title="Change status">
                             <i class="bi bi-arrow-repeat"></i>
