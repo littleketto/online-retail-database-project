@@ -93,6 +93,15 @@ INSERT_ORDER_SQL = (
 
 UPDATE_ORDER_STATUS_SQL = "UPDATE orders SET order_status = %s WHERE order_id = %s"
 
+ACTIVE_SHIPMENT_COUNT_SQL = (
+    "SELECT COUNT(*) AS total FROM shipments "
+    "WHERE order_id = %s AND shipment_status IN ('In Transit', 'Delivered')"
+)
+
+DELETE_ORDER_SQL = "DELETE FROM orders WHERE order_id = %s"
+
+NON_DELETABLE_STATUSES = ("Shipped", "Delivered")
+
 
 def _filter_params(search: str, status: str) -> dict:
     """Build parameters for ORDER_FILTER, escaping LIKE wildcards typed by the user."""
@@ -286,3 +295,56 @@ def update_order_status(order_id: int):
         item_count=len(get_order_items(order_id)),
         statuses=ORDER_STATUSES,
     )
+
+
+@orders_bp.route("/<int:order_id>/cancel", methods=["POST"])
+def cancel_order(order_id: int):
+    """Cancel an order unless it has already been shipped, delivered, or cancelled."""
+    order = get_order(order_id)
+    if order is None:
+        flash(f"Order #{order_id} does not exist.", "warning")
+        return redirect(url_for("orders.list_orders"))
+
+    if order["order_status"] == "Cancelled":
+        flash(f"Order {order['invoice_no']} is already Cancelled.", "info")
+        return redirect(url_for("orders.list_orders"))
+
+    active_shipments = fetch_one(ACTIVE_SHIPMENT_COUNT_SQL, (order_id,))["total"]
+    if order["order_status"] in NON_DELETABLE_STATUSES or active_shipments:
+        flash(
+            f"Order {order['invoice_no']} cannot be cancelled because it is already "
+            f"{order['order_status'].lower()} or has an active/delivered shipment.",
+            "danger",
+        )
+        return redirect(url_for("orders.list_orders"))
+
+    execute_query(UPDATE_ORDER_STATUS_SQL, ("Cancelled", order_id))
+    flash(f"Order {order['invoice_no']} (#{order_id}) has been cancelled.", "success")
+    return redirect(url_for("orders.list_orders"))
+
+
+@orders_bp.route("/<int:order_id>/delete", methods=["POST"])
+def delete_order(order_id: int):
+    """Delete an order with safety checks against shipped/delivered orders and active shipments."""
+    order = get_order(order_id)
+    if order is None:
+        flash(f"Order #{order_id} does not exist.", "warning")
+        return redirect(url_for("orders.list_orders"))
+
+    active_shipments = fetch_one(ACTIVE_SHIPMENT_COUNT_SQL, (order_id,))["total"]
+    if order["order_status"] in NON_DELETABLE_STATUSES or active_shipments:
+        flash(
+            f"Order {order['invoice_no']} cannot be deleted because it is "
+            f"{order['order_status'].lower()} or has an active/delivered shipment.",
+            "danger",
+        )
+        return redirect(url_for("orders.list_orders"))
+
+    try:
+        # Related order_items and non-active shipments are removed via ON DELETE CASCADE
+        execute_query(DELETE_ORDER_SQL, (order_id,))
+    except errors.ForeignKeyViolation:
+        flash(f"Order {order['invoice_no']} is still referenced by other records and was not deleted.", "danger")
+    else:
+        flash(f"Order {order['invoice_no']} (#{order_id}) was deleted.", "success")
+    return redirect(url_for("orders.list_orders"))

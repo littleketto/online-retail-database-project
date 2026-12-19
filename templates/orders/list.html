@@ -86,6 +86,21 @@
                            class="btn btn-sm btn-outline-primary" title="Change status">
                             <i class="bi bi-arrow-repeat"></i>
                         </a>
+                        {% if order.order_status not in ('Shipped', 'Delivered', 'Cancelled') %}
+                        <form method="post" action="{{ url_for('orders.cancel_order', order_id=order.order_id) }}" class="d-inline">
+                            <button type="submit" class="btn btn-sm btn-outline-warning" title="Cancel order">
+                                <i class="bi bi-slash-circle"></i>
+                            </button>
+                        </form>
+                        {% endif %}
+                        {% if order.order_status not in ('Shipped', 'Delivered') %}
+                        <button type="button" class="btn btn-sm btn-outline-danger" title="Delete order"
+                                data-bs-toggle="modal" data-bs-target="#deleteConfirmModal"
+                                data-delete-url="{{ url_for('orders.delete_order', order_id=order.order_id) }}"
+                                data-item-name="order {{ order.invoice_no }} (#{{ order.order_id }})">
+                            <i class="bi bi-trash"></i>
+                        </button>
+                        {% endif %}
                     </td>
                 </tr>
                 {% endfor %}
@@ -123,4 +138,5 @@
     </div>
 </div>
 {% endif %}
+{% include "partials/_delete_modal.html" %}
 {% endblock %}
