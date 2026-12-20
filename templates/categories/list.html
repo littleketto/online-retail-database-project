@@ -96,6 +96,12 @@
                            class="btn btn-sm btn-outline-secondary" title="Edit category">
                             <i class="bi bi-pencil"></i><span class="d-none d-lg-inline ms-1">Edit</span>
                         </a>
+                        <button type="button" class="btn btn-sm btn-outline-danger" title="Delete category"
+                                data-bs-toggle="modal" data-bs-target="#deleteConfirmModal"
+                                data-delete-url="{{ url_for('categories.delete_category', category_id=category.category_id) }}"
+                                data-item-name="category #{{ category.category_id }} ({{ category.category_name }})">
+                            <i class="bi bi-trash"></i><span class="d-none d-lg-inline ms-1">Delete</span>
+                        </button>
                     </td>
                 </tr>
                 {% endfor %}
@@ -112,4 +118,5 @@
     </div>
 </div>
 {% endif %}
+{% include "partials/_delete_modal.html" %}
 {% endblock %}

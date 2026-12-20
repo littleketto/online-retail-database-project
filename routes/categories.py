@@ -91,6 +91,8 @@ UPDATE_CATEGORY_SQL = (
     "WHERE category_id = %(category_id)s"
 )
 
+DELETE_CATEGORY_SQL = "DELETE FROM categories WHERE category_id = %s"
+
 
 def _filter_params(search: str = "", department: str = "", active: str = "") -> dict:
     """Build parameters for CATEGORY_FILTER, escaping LIKE wildcards."""
@@ -301,3 +303,34 @@ def edit_category(category_id: int):
         departments=department_summary(),
         category_id=category_id,
     )
+
+
+@categories_bp.route("/<int:category_id>/delete", methods=["POST"])
+def delete_category(category_id: int):
+    """Delete a category unless products still belong to it (products.category_id is ON DELETE RESTRICT)."""
+    category = get_category(category_id)
+    if category is None:
+        flash(f"Category #{category_id} does not exist.", "warning")
+        return redirect(url_for("categories.list_categories"))
+
+    product_count = get_category_product_count(category_id)
+    if product_count > 0:
+        flash(
+            f"Category '{category['category_name']}' (#{category_id}) contains "
+            f"{product_count} product{'s' if product_count != 1 else ''} and cannot be deleted. "
+            "Reassign or delete those products first, or mark the category as inactive.",
+            "danger",
+        )
+        return redirect(url_for("categories.list_categories"))
+
+    try:
+        execute_query(DELETE_CATEGORY_SQL, (category_id,))
+    except errors.ForeignKeyViolation:
+        flash(
+            f"Category '{category['category_name']}' (#{category_id}) is still referenced by products and was not deleted.",
+            "danger",
+        )
+    else:
+        flash(f"Category '{category['category_name']}' (#{category_id}) was deleted.", "success")
+
+    return redirect(url_for("categories.list_categories"))
