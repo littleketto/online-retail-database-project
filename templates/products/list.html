@@ -1,0 +1,149 @@
+{% extends "base.html" %}
+
+{% block title %}Products{% endblock %}
+
+{% block content %}
+<div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
+    <div>
+        <h1 class="h3 mb-0">Products</h1>
+        <div class="text-muted small">
+            {{ total }} product{{ "" if total == 1 else "s" }}
+            {% if search %} matching &ldquo;{{ search }}&rdquo;{% endif %}
+        </div>
+    </div>
+</div>
+
+{# Search plus category and supplier dropdown filters #}
+<form method="get" action="{{ url_for('products.list_products') }}" class="row g-2 mb-3" role="search">
+    <div class="col-md-5">
+        <div class="input-group">
+            <span class="input-group-text bg-white"><i class="bi bi-search"></i></span>
+            <input type="search" name="q" value="{{ search }}" class="form-control"
+                   placeholder="Search by stock code, name, description or supplier"
+                   aria-label="Search products">
+        </div>
+    </div>
+    <div class="col-md-3 col-6">
+        <select name="category_id" class="form-select" aria-label="Filter by category">
+            <option value="">All categories</option>
+            {% for cat in categories %}
+            <option value="{{ cat.category_id }}"{% if cat.category_id == category_id %} selected{% endif %}>
+                {{ cat.category_name }}
+            </option>
+            {% endfor %}
+        </select>
+    </div>
+    <div class="col-md-2 col-6">
+        <select name="supplier_id" class="form-select" aria-label="Filter by supplier">
+            <option value="">All suppliers</option>
+            {% for sup in suppliers %}
+            <option value="{{ sup.supplier_id }}"{% if sup.supplier_id == supplier_id %} selected{% endif %}>
+                {{ sup.company_name }}
+            </option>
+            {% endfor %}
+        </select>
+    </div>
+    <div class="col-md-2 d-flex gap-2">
+        <button type="submit" class="btn btn-outline-primary flex-fill">Filter</button>
+        {% if search or category_id or supplier_id %}
+        <a href="{{ url_for('products.list_products') }}" class="btn btn-outline-secondary"
+           title="Clear filters" aria-label="Clear filters"><i class="bi bi-x-lg"></i></a>
+        {% endif %}
+    </div>
+</form>
+
+<div class="card card-shadow">
+    {% if products %}
+    <div class="table-responsive">
+        <table class="table table-modern table-hover align-middle mb-0">
+            <thead>
+                <tr>
+                    <th style="width: 56px;">Image</th>
+                    <th>Stock Code</th>
+                    <th>Product</th>
+                    <th>Category</th>
+                    <th>Supplier</th>
+                    <th class="text-end">Unit Price</th>
+                    <th class="text-end">Stock</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for product in products %}
+                <tr>
+                    <td>
+                        {% if product.image_filename %}
+                        <img src="{{ url_for('static', filename='uploads/' ~ product.image_filename) }}"
+                             alt="{{ product.product_name }}"
+                             class="rounded border object-fit-cover" width="44" height="44">
+                        {% else %}
+                        <div class="rounded border bg-light d-flex align-items-center justify-content-center text-muted"
+                             style="width: 44px; height: 44px;">
+                            <i class="bi bi-box-seam"></i>
+                        </div>
+                        {% endif %}
+                    </td>
+                    <td class="text-nowrap"><code>{{ product.stock_code }}</code></td>
+                    <td>
+                        <div class="fw-semibold">{{ product.product_name }}</div>
+                        {% if product.description %}
+                        <div class="text-muted small">{{ product.description|truncate(70) }}</div>
+                        {% endif %}
+                    </td>
+                    <td><span class="badge text-bg-light border">{{ product.category_name }}</span></td>
+                    <td class="small">{{ product.supplier_name }}</td>
+                    <td class="text-end text-nowrap">&pound;{{ "{:,.2f}".format(product.unit_price) }}</td>
+                    <td class="text-end text-nowrap">
+                        {% if product.stock_quantity == 0 %}
+                        <span class="badge text-bg-danger">Out of stock</span>
+                        {% elif product.stock_quantity <= 15 %}
+                        <span class="badge text-bg-warning" title="Low stock warning">{{ product.stock_quantity }}</span>
+                        {% else %}
+                        <span>{{ "{:,}".format(product.stock_quantity) }}</span>
+                        {% endif %}
+                    </td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% if total_pages > 1 %}
+    <div class="card-footer bg-white d-flex justify-content-between align-items-center">
+        <span class="text-muted small">Page {{ page }} of {{ total_pages }}</span>
+        <nav aria-label="Products pagination">
+            <ul class="pagination pagination-sm mb-0">
+                <li class="page-item{% if page <= 1 %} disabled{% endif %}">
+                    <a class="page-link"
+                       href="{{ url_for('products.list_products', page=page - 1, q=search, category_id=category_id or '', supplier_id=supplier_id or '') }}">
+                        Previous
+                    </a>
+                </li>
+                {% for p in range(1, total_pages + 1) %}
+                {% if p == 1 or p == total_pages or (p >= page - 2 and p <= page + 2) %}
+                <li class="page-item{% if p == page %} active{% endif %}">
+                    <a class="page-link"
+                       href="{{ url_for('products.list_products', page=p, q=search, category_id=category_id or '', supplier_id=supplier_id or '') }}">
+                        {{ p }}
+                    </a>
+                </li>
+                {% elif p == page - 3 or p == page + 3 %}
+                <li class="page-item disabled"><span class="page-link">&hellip;</span></li>
+                {% endif %}
+                {% endfor %}
+                <li class="page-item{% if page >= total_pages %} disabled{% endif %}">
+                    <a class="page-link"
+                       href="{{ url_for('products.list_products', page=page + 1, q=search, category_id=category_id or '', supplier_id=supplier_id or '') }}">
+                        Next
+                    </a>
+                </li>
+            </ul>
+        </nav>
+    </div>
+    {% endif %}
+    {% else %}
+    <div class="empty-state">
+        <i class="bi bi-box-seam"></i>
+        {% if search or category_id or supplier_id %}No products match the current filters.{% else %}No products yet.{% endif %}
+    </div>
+    {% endif %}
+</div>
+{% endblock %}

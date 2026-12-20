@@ -1,5 +1,7 @@
 """Products module: raw SQL queries and Flask routes for the products table."""
-from flask import Blueprint
+from math import ceil
+
+from flask import Blueprint, render_template, request
 
 from db import fetch_all, fetch_one
 
@@ -147,3 +149,59 @@ def list_category_options() -> list:
 def list_supplier_options() -> list:
     """Return all suppliers ordered for dropdown selectors."""
     return fetch_all(LIST_SUPPLIER_OPTIONS_SQL)
+
+
+# ---------------------------------------------------------------------------
+# Routes
+# ---------------------------------------------------------------------------
+
+PER_PAGE = 20
+
+
+def _parse_optional_int(value: str):
+    """Parse a positive integer query parameter, returning None if blank or invalid."""
+    raw = (value or "").strip()
+    if not raw:
+        return None
+    try:
+        parsed = int(raw)
+    except ValueError:
+        return None
+    return parsed if parsed > 0 else None
+
+
+@products_bp.route("/")
+def list_products():
+    """Display paginated products with search, category, and supplier filters."""
+    search = (request.args.get("q") or "").strip()
+    category_id = _parse_optional_int(request.args.get("category_id"))
+    supplier_id = _parse_optional_int(request.args.get("supplier_id"))
+    page = _parse_optional_int(request.args.get("page")) or 1
+
+    total = count_products(search=search, category_id=category_id, supplier_id=supplier_id)
+    total_pages = max(ceil(total / PER_PAGE), 1)
+    page = min(page, total_pages)
+    offset = (page - 1) * PER_PAGE
+
+    products = list_products_page(
+        search=search,
+        category_id=category_id,
+        supplier_id=supplier_id,
+        limit=PER_PAGE,
+        offset=offset,
+    )
+    categories = list_category_options()
+    suppliers = list_supplier_options()
+
+    return render_template(
+        "products/list.html",
+        products=products,
+        categories=categories,
+        suppliers=suppliers,
+        search=search,
+        category_id=category_id,
+        supplier_id=supplier_id,
+        page=page,
+        total=total,
+        total_pages=total_pages,
+    )

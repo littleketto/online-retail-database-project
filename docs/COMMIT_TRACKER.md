@@ -74,7 +74,7 @@
 
 ## Phase 7: Products Module (Owner: Member 2)
 - [x] **42.** `feat(products): write raw SQL queries for product catalog with category and supplier joins`
-- [ ] **43.** `feat(products): implement product list view with category dropdown filter`
+- [x] **43.** `feat(products): implement product list view with category dropdown filter`
 - [ ] **44.** `feat(products): build product creation form with file upload for product image`
 - [ ] **45.** `feat(products): implement secure file storage and image path persistence`
 - [ ] **46.** `feat(products): implement product edit route with stock quantity adjustment`
