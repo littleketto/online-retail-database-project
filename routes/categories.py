@@ -1,9 +1,11 @@
 """Categories module: raw SQL queries and Flask routes for the categories table."""
+from decimal import Decimal, InvalidOperation
 from itertools import groupby
 
-from flask import Blueprint, render_template, request
+from flask import Blueprint, flash, redirect, render_template, request, url_for
+from psycopg2 import errors
 
-from db import fetch_all, fetch_one
+from db import execute_query, fetch_all, fetch_one
 
 categories_bp = Blueprint("categories", __name__, url_prefix="/categories")
 
@@ -73,6 +75,14 @@ CATEGORY_NAME_TAKEN_SQL = (
     "WHERE LOWER(category_name) = LOWER(%s) AND (%s IS NULL OR category_id <> %s)"
 )
 
+INSERT_CATEGORY_SQL = (
+    "INSERT INTO categories "
+    "(category_name, description, department, tax_rate, display_order, is_active) "
+    "VALUES (%(category_name)s, %(description)s, %(department)s, "
+    "%(tax_rate)s, %(display_order)s, %(is_active)s) "
+    "RETURNING category_id"
+)
+
 
 def _filter_params(search: str = "", department: str = "", active: str = "") -> dict:
     """Build parameters for CATEGORY_FILTER, escaping LIKE wildcards."""
@@ -118,6 +128,71 @@ def is_category_name_taken(category_name: str, exclude_id: int = None) -> bool:
 
 
 # ---------------------------------------------------------------------------
+# Form validation
+# ---------------------------------------------------------------------------
+
+DEFAULT_TAX_RATE = Decimal("0.18")
+MAX_TAX_RATE = Decimal("1.00")
+MAX_DISPLAY_ORDER = 9999
+
+
+def validate_category_form(form, exclude_id: int = None, include_is_active: bool = False):
+    """Clean and validate submitted category fields. Returns (data, errors)."""
+    data, form_errors = {}, {}
+
+    category_name = (form.get("category_name") or "").strip()
+    if not category_name:
+        form_errors["category_name"] = "Category name is required."
+    elif len(category_name) > 60:
+        form_errors["category_name"] = "Category name must be at most 60 characters."
+    elif is_category_name_taken(category_name, exclude_id=exclude_id):
+        form_errors["category_name"] = "Another category already uses this name."
+    data["category_name"] = category_name
+
+    department = (form.get("department") or "").strip()
+    if not department:
+        form_errors["department"] = "Department is required."
+    elif len(department) > 50:
+        form_errors["department"] = "Department must be at most 50 characters."
+    data["department"] = department
+
+    description = (form.get("description") or "").strip()
+    if len(description) > 1000:
+        form_errors["description"] = "Description must be at most 1000 characters."
+    data["description"] = description or None
+
+    raw_tax_rate = (form.get("tax_rate") or "").strip()
+    if not raw_tax_rate:
+        data["tax_rate"] = DEFAULT_TAX_RATE
+    else:
+        try:
+            tax_rate = Decimal(raw_tax_rate).quantize(Decimal("0.01"))
+            if tax_rate < Decimal("0.00") or tax_rate > MAX_TAX_RATE:
+                form_errors["tax_rate"] = "Tax rate must be between 0.00 and 1.00 (e.g. 0.18 for 18%)."
+            data["tax_rate"] = tax_rate
+        except InvalidOperation:
+            form_errors["tax_rate"] = "Enter a valid decimal tax rate (e.g. 0.18)."
+            data["tax_rate"] = raw_tax_rate
+
+    raw_display_order = (form.get("display_order") or "").strip()
+    if not raw_display_order:
+        data["display_order"] = 0
+    else:
+        try:
+            display_order = int(raw_display_order)
+            if display_order < 0 or display_order > MAX_DISPLAY_ORDER:
+                form_errors["display_order"] = f"Display order must be between 0 and {MAX_DISPLAY_ORDER}."
+            data["display_order"] = display_order
+        except ValueError:
+            form_errors["display_order"] = "Display order must be a whole number."
+            data["display_order"] = raw_display_order
+
+    data["is_active"] = bool(form.get("is_active")) if include_is_active else True
+
+    return data, form_errors
+
+
+# ---------------------------------------------------------------------------
 # Routes
 # ---------------------------------------------------------------------------
 
@@ -151,4 +226,33 @@ def list_categories():
         search=search,
         department=department,
         active=active,
+    )
+
+
+@categories_bp.route("/new", methods=["GET", "POST"])
+def create_category():
+    """Show the category creation form and insert a new category after validation."""
+    form_data = {"tax_rate": DEFAULT_TAX_RATE, "display_order": 0}
+    form_errors = {}
+
+    if request.method == "POST":
+        form_data, form_errors = validate_category_form(request.form)
+        if not form_errors:
+            try:
+                created = execute_query(INSERT_CATEGORY_SQL, form_data, returning=True)
+            except errors.UniqueViolation:
+                form_errors["category_name"] = "Another category already uses this name."
+            else:
+                flash(
+                    f"Category '{form_data['category_name']}' (#{created['category_id']}) was created.",
+                    "success",
+                )
+                return redirect(url_for("categories.list_categories"))
+        flash("Please fix the highlighted fields.", "danger")
+
+    return render_template(
+        "categories/form.html",
+        category=form_data,
+        errors=form_errors,
+        departments=department_summary(),
     )
