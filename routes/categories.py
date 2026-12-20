@@ -2,7 +2,7 @@
 from decimal import Decimal, InvalidOperation
 from itertools import groupby
 
-from flask import Blueprint, flash, redirect, render_template, request, url_for
+from flask import Blueprint, abort, flash, redirect, render_template, request, url_for
 from psycopg2 import errors
 
 from db import execute_query, fetch_all, fetch_one
@@ -81,6 +81,14 @@ INSERT_CATEGORY_SQL = (
     "VALUES (%(category_name)s, %(description)s, %(department)s, "
     "%(tax_rate)s, %(display_order)s, %(is_active)s) "
     "RETURNING category_id"
+)
+
+UPDATE_CATEGORY_SQL = (
+    "UPDATE categories SET "
+    "category_name = %(category_name)s, description = %(description)s, "
+    "department = %(department)s, tax_rate = %(tax_rate)s, "
+    "display_order = %(display_order)s, is_active = %(is_active)s "
+    "WHERE category_id = %(category_id)s"
 )
 
 
@@ -255,4 +263,41 @@ def create_category():
         category=form_data,
         errors=form_errors,
         departments=department_summary(),
+    )
+
+
+@categories_bp.route("/<int:category_id>/edit", methods=["GET", "POST"])
+def edit_category(category_id: int):
+    """Show the pre-filled category edit form with active/passive checkbox and save changes."""
+    category = get_category(category_id)
+    if category is None:
+        abort(404)
+
+    form_data, form_errors = category, {}
+    if request.method == "POST":
+        form_data, form_errors = validate_category_form(
+            request.form,
+            exclude_id=category_id,
+            include_is_active=True,
+        )
+        if not form_errors:
+            form_data["category_id"] = category_id
+            try:
+                execute_query(UPDATE_CATEGORY_SQL, form_data)
+            except errors.UniqueViolation:
+                form_errors["category_name"] = "Another category already uses this name."
+            else:
+                flash(
+                    f"Category '{form_data['category_name']}' (#{category_id}) was updated.",
+                    "success",
+                )
+                return redirect(url_for("categories.list_categories"))
+        flash("Please fix the highlighted fields.", "danger")
+
+    return render_template(
+        "categories/form.html",
+        category=form_data,
+        errors=form_errors,
+        departments=department_summary(),
+        category_id=category_id,
     )

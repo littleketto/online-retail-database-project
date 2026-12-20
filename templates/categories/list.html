@@ -70,6 +70,7 @@
                     <th class="text-end">Products</th>
                     <th class="text-end">Stock</th>
                     <th>Status</th>
+                    <th class="text-end">Actions</th>
                 </tr>
             </thead>
             <tbody>
@@ -89,6 +90,12 @@
                         {% else %}
                         <span class="badge text-bg-secondary">Inactive</span>
                         {% endif %}
+                    </td>
+                    <td class="text-end text-nowrap">
+                        <a href="{{ url_for('categories.edit_category', category_id=category.category_id) }}"
+                           class="btn btn-sm btn-outline-secondary" title="Edit category">
+                            <i class="bi bi-pencil"></i><span class="d-none d-lg-inline ms-1">Edit</span>
+                        </a>
                     </td>
                 </tr>
                 {% endfor %}

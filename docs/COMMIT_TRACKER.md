@@ -67,7 +67,7 @@
 - [x] **37.** `feat(categories): write raw SQL queries for category catalog and product count`
 - [x] **38.** `feat(categories): implement category list table with department grouping`
 - [x] **39.** `feat(categories): create category creation form with tax rate and display order`
-- [ ] **40.** `feat(categories): implement category edit form with active/passive checkbox`
+- [x] **40.** `feat(categories): implement category edit form with active/passive checkbox`
 - [ ] **41.** `feat(categories): implement category delete with cascade prevention check`
 
 ---

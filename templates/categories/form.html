@@ -1,15 +1,16 @@
 {% extends "base.html" %}
 
-{% block title %}New category{% endblock %}
+{% block title %}{{ "Edit category" if category_id is defined else "New category" }}{% endblock %}
 
 {% block content %}
+{% set is_edit = category_id is defined %}
 <nav aria-label="breadcrumb">
     <ol class="breadcrumb small mb-2">
         <li class="breadcrumb-item"><a href="{{ url_for('categories.list_categories') }}">Categories</a></li>
-        <li class="breadcrumb-item active" aria-current="page">New</li>
+        <li class="breadcrumb-item active" aria-current="page">{{ "Edit #" ~ category_id if is_edit else "New" }}</li>
     </ol>
 </nav>
-<h1 class="h3 mb-3">New category</h1>
+<h1 class="h3 mb-3">{% if is_edit %}Edit category #{{ category_id }}{% else %}New category{% endif %}</h1>
 
 <div class="card card-shadow">
     <div class="card-body p-4">
@@ -68,12 +69,25 @@
                               class="form-control{% if errors.get('description') %} is-invalid{% endif %}">{{ category.get('description') or '' }}</textarea>
                     <div class="invalid-feedback">{{ errors.get("description") or "" }}</div>
                 </div>
+
+                {% if is_edit %}
+                <div class="col-12">
+                    <div class="form-check">
+                        <input class="form-check-input" type="checkbox" id="is_active" name="is_active" value="1"
+                               {% if category.get('is_active', True) %}checked{% endif %}>
+                        <label class="form-check-label fw-semibold" for="is_active">
+                            Active category (visible in catalog)
+                        </label>
+                        <div class="form-text mt-0">Uncheck to mark this category as passive/inactive without deleting it.</div>
+                    </div>
+                </div>
+                {% endif %}
             </div>
 
             <div class="d-flex justify-content-end gap-2 mt-4">
                 <a href="{{ url_for('categories.list_categories') }}" class="btn btn-outline-secondary">Cancel</a>
                 <button type="submit" class="btn btn-primary">
-                    <i class="bi bi-check-lg me-1"></i>Create category
+                    <i class="bi bi-check-lg me-1"></i>{{ "Save changes" if is_edit else "Create category" }}
                 </button>
             </div>
         </form>
