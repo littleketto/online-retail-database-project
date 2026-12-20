@@ -1,9 +1,12 @@
 """Products module: raw SQL queries and Flask routes for the products table."""
+from decimal import Decimal, InvalidOperation
 from math import ceil
 
-from flask import Blueprint, render_template, request
+from flask import Blueprint, flash, redirect, render_template, request, url_for
+from psycopg2 import errors
 
-from db import fetch_all, fetch_one
+from config import Config
+from db import execute_query, fetch_all, fetch_one
 
 products_bp = Blueprint("products", __name__, url_prefix="/products")
 
@@ -152,6 +155,85 @@ def list_supplier_options() -> list:
 
 
 # ---------------------------------------------------------------------------
+# Form validation
+# ---------------------------------------------------------------------------
+
+def _is_allowed_image(filename: str) -> bool:
+    """Return True if the uploaded filename has an allowed image extension."""
+    if "." not in filename:
+        return False
+    ext = filename.rsplit(".", 1)[1].lower()
+    return ext in Config.ALLOWED_EXTENSIONS
+
+
+def validate_product_form(form, files=None, exclude_id: int = None):
+    """Clean and validate submitted product fields. Returns (data, errors)."""
+    data, form_errors = {}, {}
+
+    stock_code = (form.get("stock_code") or "").strip().upper()
+    if not stock_code:
+        form_errors["stock_code"] = "Stock code is required."
+    elif len(stock_code) > 30:
+        form_errors["stock_code"] = "Stock code must be at most 30 characters."
+    elif is_stock_code_taken(stock_code, exclude_id=exclude_id):
+        form_errors["stock_code"] = "Another product already uses this stock code."
+    data["stock_code"] = stock_code
+
+    product_name = (form.get("product_name") or "").strip()
+    if not product_name:
+        form_errors["product_name"] = "Product name is required."
+    elif len(product_name) > 150:
+        form_errors["product_name"] = "Product name must be at most 150 characters."
+    data["product_name"] = product_name
+
+    category_id = _parse_optional_int(form.get("category_id"))
+    if category_id is None:
+        form_errors["category_id"] = "Please select a valid category."
+    data["category_id"] = category_id
+
+    supplier_id = _parse_optional_int(form.get("supplier_id"))
+    if supplier_id is None:
+        form_errors["supplier_id"] = "Please select a valid supplier."
+    data["supplier_id"] = supplier_id
+
+    raw_price = (form.get("unit_price") or "").strip()
+    try:
+        unit_price = Decimal(raw_price)
+        if unit_price < 0:
+            form_errors["unit_price"] = "Unit price cannot be negative."
+        else:
+            unit_price = unit_price.quantize(Decimal("0.01"))
+        data["unit_price"] = unit_price
+    except (InvalidOperation, ValueError):
+        form_errors["unit_price"] = "Enter a valid non-negative price (e.g. 9.99)."
+        data["unit_price"] = raw_price
+
+    raw_stock = (form.get("stock_quantity") or "").strip()
+    try:
+        stock_quantity = int(raw_stock)
+        if stock_quantity < 0:
+            form_errors["stock_quantity"] = "Stock quantity cannot be negative."
+        data["stock_quantity"] = stock_quantity
+    except ValueError:
+        form_errors["stock_quantity"] = "Enter a valid non-negative whole number."
+        data["stock_quantity"] = raw_stock
+
+    description = (form.get("description") or "").strip()
+    if len(description) > 2000:
+        form_errors["description"] = "Description must be at most 2000 characters."
+    data["description"] = description or None
+
+    uploaded_file = files.get("product_image") if files else None
+    if uploaded_file and uploaded_file.filename:
+        if not _is_allowed_image(uploaded_file.filename):
+            allowed = ", ".join(sorted(Config.ALLOWED_EXTENSIONS)).upper()
+            form_errors["product_image"] = f"Invalid image format. Allowed: {allowed}."
+
+    data["image_filename"] = None
+    return data, form_errors
+
+
+# ---------------------------------------------------------------------------
 # Routes
 # ---------------------------------------------------------------------------
 
@@ -204,4 +286,41 @@ def list_products():
         page=page,
         total=total,
         total_pages=total_pages,
+    )
+
+
+@products_bp.route("/new", methods=["GET", "POST"])
+def create_product():
+    """Render and handle the new product creation form."""
+    categories = list_category_options()
+    suppliers = list_supplier_options()
+
+    if request.method == "POST":
+        data, form_errors = validate_product_form(request.form, request.files)
+        if not form_errors:
+            try:
+                created = execute_query(INSERT_PRODUCT_SQL, data, returning=True)
+                flash(
+                    f"Product #{created['product_id']} ({data['product_name']}) created.",
+                    "success",
+                )
+                return redirect(url_for("products.list_products"))
+            except errors.UniqueViolation:
+                form_errors["stock_code"] = "Another product already uses this stock code."
+            except errors.ForeignKeyViolation:
+                flash("Selected category or supplier no longer exists.", "danger")
+        return render_template(
+            "products/form.html",
+            product=request.form,
+            categories=categories,
+            suppliers=suppliers,
+            errors=form_errors,
+        ), 400
+
+    return render_template(
+        "products/form.html",
+        product={},
+        categories=categories,
+        suppliers=suppliers,
+        errors={},
     )

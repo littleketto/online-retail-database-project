@@ -1,0 +1,136 @@
+{% extends "base.html" %}
+
+{% block title %}{{ "Edit product" if product_id is defined else "New product" }}{% endblock %}
+
+{% block content %}
+{% set is_edit = product_id is defined %}
+<nav aria-label="breadcrumb">
+    <ol class="breadcrumb small mb-2">
+        <li class="breadcrumb-item"><a href="{{ url_for('products.list_products') }}">Products</a></li>
+        <li class="breadcrumb-item active" aria-current="page">{{ "Edit #" ~ product_id if is_edit else "New" }}</li>
+    </ol>
+</nav>
+<h1 class="h3 mb-3">{% if is_edit %}Edit product #{{ product_id }}{% else %}New product{% endif %}</h1>
+
+<div class="card card-shadow">
+    <div class="card-body p-4">
+        <form method="post" enctype="multipart/form-data" class="needs-validation" novalidate>
+            <div class="row g-3">
+                <div class="col-md-4">
+                    <label for="stock_code" class="form-label">
+                        Stock code <span class="text-danger">*</span>
+                    </label>
+                    <input type="text" id="stock_code" name="stock_code" maxlength="30" required
+                           value="{{ product.get('stock_code') or '' }}"
+                           placeholder="e.g. 85123A"
+                           class="form-control{% if errors.get('stock_code') %} is-invalid{% endif %}">
+                    <div class="invalid-feedback">{{ errors.get("stock_code") or "" }}</div>
+                </div>
+
+                <div class="col-md-8">
+                    <label for="product_name" class="form-label">
+                        Product name <span class="text-danger">*</span>
+                    </label>
+                    <input type="text" id="product_name" name="product_name" maxlength="150" required
+                           value="{{ product.get('product_name') or '' }}"
+                           placeholder="e.g. White Hanging Heart T-Light Holder"
+                           class="form-control{% if errors.get('product_name') %} is-invalid{% endif %}">
+                    <div class="invalid-feedback">{{ errors.get("product_name") or "" }}</div>
+                </div>
+
+                <div class="col-md-6">
+                    <label for="category_id" class="form-label">
+                        Category <span class="text-danger">*</span>
+                    </label>
+                    <select id="category_id" name="category_id" required
+                            class="form-select{% if errors.get('category_id') %} is-invalid{% endif %}">
+                        <option value="">Select a category...</option>
+                        {% for cat in categories %}
+                        <option value="{{ cat.category_id }}"
+                                {% if (product.get('category_id')|string) == (cat.category_id|string) %}selected{% endif %}>
+                            {{ cat.category_name }} ({{ cat.department }})
+                        </option>
+                        {% endfor %}
+                    </select>
+                    <div class="invalid-feedback">{{ errors.get("category_id") or "" }}</div>
+                </div>
+
+                <div class="col-md-6">
+                    <label for="supplier_id" class="form-label">
+                        Supplier <span class="text-danger">*</span>
+                    </label>
+                    <select id="supplier_id" name="supplier_id" required
+                            class="form-select{% if errors.get('supplier_id') %} is-invalid{% endif %}">
+                        <option value="">Select a supplier...</option>
+                        {% for sup in suppliers %}
+                        <option value="{{ sup.supplier_id }}"
+                                {% if (product.get('supplier_id')|string) == (sup.supplier_id|string) %}selected{% endif %}>
+                            {{ sup.company_name }} ({{ sup.country }})
+                        </option>
+                        {% endfor %}
+                    </select>
+                    <div class="invalid-feedback">{{ errors.get("supplier_id") or "" }}</div>
+                </div>
+
+                <div class="col-md-4">
+                    <label for="unit_price" class="form-label">
+                        Unit price (&pound;) <span class="text-danger">*</span>
+                    </label>
+                    <input type="number" id="unit_price" name="unit_price" min="0" step="0.01" required
+                           value="{{ product.get('unit_price') if product.get('unit_price') is not none else '' }}"
+                           placeholder="0.00"
+                           class="form-control{% if errors.get('unit_price') %} is-invalid{% endif %}">
+                    <div class="invalid-feedback">{{ errors.get("unit_price") or "" }}</div>
+                </div>
+
+                <div class="col-md-4">
+                    <label for="stock_quantity" class="form-label">
+                        Stock quantity <span class="text-danger">*</span>
+                    </label>
+                    <input type="number" id="stock_quantity" name="stock_quantity" min="0" step="1" required
+                           value="{{ product.get('stock_quantity') if product.get('stock_quantity') is not none else '0' }}"
+                           class="form-control{% if errors.get('stock_quantity') %} is-invalid{% endif %}">
+                    <div class="invalid-feedback">{{ errors.get("stock_quantity") or "" }}</div>
+                </div>
+
+                <div class="col-md-4">
+                    <label for="product_image" class="form-label">Product image</label>
+                    <input type="file" id="product_image" name="product_image"
+                           accept=".png,.jpg,.jpeg,.webp"
+                           class="form-control{% if errors.get('product_image') %} is-invalid{% endif %}">
+                    <div class="form-text">Optional. PNG, JPG, JPEG or WEBP (max 5 MB).</div>
+                    <div class="invalid-feedback">{{ errors.get("product_image") or "" }}</div>
+                </div>
+
+                {% if is_edit and product.get('image_filename') %}
+                <div class="col-12">
+                    <div class="d-flex align-items-center gap-3 p-2 border rounded bg-light">
+                        <img src="{{ url_for('static', filename='uploads/' ~ product.image_filename) }}"
+                             alt="{{ product.get('product_name') or 'Current product image' }}"
+                             class="rounded border object-fit-cover" width="64" height="64">
+                        <div class="small text-muted">
+                            Current image: <code>{{ product.image_filename }}</code>
+                        </div>
+                    </div>
+                </div>
+                {% endif %}
+
+                <div class="col-12">
+                    <label for="description" class="form-label">Description</label>
+                    <textarea id="description" name="description" rows="3" maxlength="2000"
+                              placeholder="Optional product details, dimensions, or notes"
+                              class="form-control{% if errors.get('description') %} is-invalid{% endif %}">{{ product.get('description') or '' }}</textarea>
+                    <div class="invalid-feedback">{{ errors.get("description") or "" }}</div>
+                </div>
+            </div>
+
+            <div class="d-flex justify-content-end gap-2 mt-4">
+                <a href="{{ url_for('products.list_products') }}" class="btn btn-outline-secondary">Cancel</a>
+                <button type="submit" class="btn btn-primary">
+                    <i class="bi bi-check-lg me-1"></i>{{ "Save changes" if is_edit else "Create product" }}
+                </button>
+            </div>
+        </form>
+    </div>
+</div>
+{% endblock %}

@@ -11,6 +11,9 @@
             {% if search %} matching &ldquo;{{ search }}&rdquo;{% endif %}
         </div>
     </div>
+    <a href="{{ url_for('products.create_product') }}" class="btn btn-primary">
+        <i class="bi bi-plus-lg me-1"></i>New product
+    </a>
 </div>
 
 {# Search plus category and supplier dropdown filters #}
