@@ -1,5 +1,7 @@
 """Categories module: raw SQL queries and Flask routes for the categories table."""
-from flask import Blueprint
+from itertools import groupby
+
+from flask import Blueprint, render_template, request
 
 from db import fetch_all, fetch_one
 
@@ -113,3 +115,40 @@ def get_category_product_count(category_id: int) -> int:
 def is_category_name_taken(category_name: str, exclude_id: int = None) -> bool:
     """Check whether another category already uses this name (case-insensitive)."""
     return fetch_one(CATEGORY_NAME_TAKEN_SQL, (category_name, exclude_id, exclude_id)) is not None
+
+
+# ---------------------------------------------------------------------------
+# Routes
+# ---------------------------------------------------------------------------
+
+@categories_bp.route("/")
+def list_categories():
+    """Category table grouped by department, with search and department/active filters."""
+    search = request.args.get("q", "").strip()
+    department = request.args.get("department", "").strip()
+    active = request.args.get("active", "")
+    if active not in ("active", "inactive"):
+        active = ""
+
+    categories = list_category_catalog(search, department, active)
+
+    # Rows arrive ordered by department, so consecutive rows form one group
+    groups = []
+    for name, rows in groupby(categories, key=lambda row: row["department"]):
+        rows = list(rows)
+        groups.append({
+            "department": name,
+            "categories": rows,
+            "product_count": sum(row["product_count"] for row in rows),
+            "total_stock": sum(row["total_stock"] for row in rows),
+        })
+
+    return render_template(
+        "categories/list.html",
+        groups=groups,
+        departments=department_summary(),
+        total=len(categories),
+        search=search,
+        department=department,
+        active=active,
+    )
