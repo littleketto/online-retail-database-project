@@ -68,6 +68,7 @@
                     <th>Supplier</th>
                     <th class="text-end">Unit Price</th>
                     <th class="text-end">Stock</th>
+                    <th class="text-end">Actions</th>
                 </tr>
             </thead>
             <tbody>
@@ -103,6 +104,12 @@
                         {% else %}
                         <span>{{ "{:,}".format(product.stock_quantity) }}</span>
                         {% endif %}
+                    </td>
+                    <td class="text-end text-nowrap">
+                        <a href="{{ url_for('products.edit_product', product_id=product.product_id) }}"
+                           class="btn btn-sm btn-outline-secondary" title="Edit product">
+                            <i class="bi bi-pencil"></i><span class="d-none d-lg-inline ms-1">Edit</span>
+                        </a>
                     </td>
                 </tr>
                 {% endfor %}

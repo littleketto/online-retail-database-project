@@ -72,7 +72,7 @@
                     <div class="invalid-feedback">{{ errors.get("supplier_id") or "" }}</div>
                 </div>
 
-                <div class="col-md-4">
+                <div class="col-md-{{ '3' if is_edit else '4' }}">
                     <label for="unit_price" class="form-label">
                         Unit price (&pound;) <span class="text-danger">*</span>
                     </label>
@@ -83,7 +83,7 @@
                     <div class="invalid-feedback">{{ errors.get("unit_price") or "" }}</div>
                 </div>
 
-                <div class="col-md-4">
+                <div class="col-md-{{ '3' if is_edit else '4' }}">
                     <label for="stock_quantity" class="form-label">
                         Stock quantity <span class="text-danger">*</span>
                     </label>
@@ -93,7 +93,19 @@
                     <div class="invalid-feedback">{{ errors.get("stock_quantity") or "" }}</div>
                 </div>
 
-                <div class="col-md-4">
+                {% if is_edit %}
+                <div class="col-md-3">
+                    <label for="stock_adjustment" class="form-label">Stock adjustment (+/-)</label>
+                    <input type="number" id="stock_adjustment" name="stock_adjustment" step="1"
+                           value="{{ product.get('stock_adjustment') or '' }}"
+                           placeholder="e.g. +10 or -5"
+                           class="form-control{% if errors.get('stock_adjustment') %} is-invalid{% endif %}">
+                    <div class="form-text">Optional delta added to stock quantity.</div>
+                    <div class="invalid-feedback">{{ errors.get("stock_adjustment") or "" }}</div>
+                </div>
+                {% endif %}
+
+                <div class="col-md-{{ '3' if is_edit else '4' }}">
                     <label for="product_image" class="form-label">Product image</label>
                     <input type="file" id="product_image" name="product_image"
                            accept=".png,.jpg,.jpeg,.webp"
@@ -104,12 +116,19 @@
 
                 {% if is_edit and product.get('image_filename') %}
                 <div class="col-12">
-                    <div class="d-flex align-items-center gap-3 p-2 border rounded bg-light">
-                        <img src="{{ url_for('static', filename='uploads/' ~ product.image_filename) }}"
-                             alt="{{ product.get('product_name') or 'Current product image' }}"
-                             class="rounded border object-fit-cover" width="64" height="64">
-                        <div class="small text-muted">
-                            Current image: <code>{{ product.image_filename }}</code>
+                    <div class="d-flex flex-wrap align-items-center justify-content-between gap-3 p-2 border rounded bg-light">
+                        <div class="d-flex align-items-center gap-3">
+                            <img src="{{ url_for('static', filename='uploads/' ~ product.image_filename) }}"
+                                 alt="{{ product.get('product_name') or 'Current product image' }}"
+                                 class="rounded border object-fit-cover" width="64" height="64">
+                            <div class="small text-muted">
+                                Current image: <code>{{ product.image_filename }}</code>
+                            </div>
+                        </div>
+                        <div class="form-check me-2">
+                            <input class="form-check-input" type="checkbox" id="remove_image" name="remove_image" value="1"
+                                   {% if product.get('remove_image') == '1' %}checked{% endif %}>
+                            <label class="form-check-label small" for="remove_image">Remove current image</label>
                         </div>
                     </div>
                 </div>

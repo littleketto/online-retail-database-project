@@ -99,6 +99,12 @@ UPDATE_PRODUCT_SQL = (
     "WHERE product_id = %(product_id)s"
 )
 
+ADJUST_PRODUCT_STOCK_SQL = (
+    "UPDATE products SET stock_quantity = stock_quantity + %s "
+    "WHERE product_id = %s AND stock_quantity + %s >= 0 "
+    "RETURNING stock_quantity"
+)
+
 DELETE_PRODUCT_SQL = "DELETE FROM products WHERE product_id = %s"
 
 
@@ -213,7 +219,7 @@ def _remove_product_image(filename: str | None) -> None:
         pass
 
 
-def validate_product_form(form, files=None, exclude_id: int = None):
+def validate_product_form(form, files=None, exclude_id: int = None, allow_stock_adjustment: bool = False):
     """Clean and validate submitted product fields. Returns (data, errors)."""
     data, form_errors = {}, {}
 
@@ -264,6 +270,23 @@ def validate_product_form(form, files=None, exclude_id: int = None):
     except ValueError:
         form_errors["stock_quantity"] = "Enter a valid non-negative whole number."
         data["stock_quantity"] = raw_stock
+
+    if allow_stock_adjustment:
+        raw_adjustment = (form.get("stock_adjustment") or "").strip()
+        if raw_adjustment:
+            try:
+                adjustment = int(raw_adjustment)
+            except ValueError:
+                form_errors["stock_adjustment"] = "Enter a whole number adjustment (e.g. 10 or -5)."
+            else:
+                if "stock_quantity" not in form_errors:
+                    adjusted_stock = data["stock_quantity"] + adjustment
+                    if adjusted_stock < 0:
+                        form_errors["stock_adjustment"] = (
+                            f"Adjustment ({adjustment:+d}) would make stock negative."
+                        )
+                    else:
+                        data["stock_quantity"] = adjusted_stock
 
     description = (form.get("description") or "").strip()
     if len(description) > 2000:
@@ -381,3 +404,112 @@ def create_product():
         suppliers=suppliers,
         errors={},
     )
+
+
+@products_bp.route("/<int:product_id>/edit", methods=["GET", "POST"])
+def edit_product(product_id: int):
+    """Edit an existing product, including stock quantity adjustment and image updates."""
+    product = get_product(product_id)
+    if product is None:
+        abort(404)
+
+    categories = list_category_options()
+    suppliers = list_supplier_options()
+
+    if request.method == "POST":
+        data, form_errors = validate_product_form(
+            request.form,
+            request.files,
+            exclude_id=product_id,
+            allow_stock_adjustment=True,
+        )
+        if not form_errors:
+            old_filename = product["image_filename"]
+            new_filename = None
+            remove_image = request.form.get("remove_image") == "1"
+            uploaded_file = request.files.get("product_image")
+
+            if uploaded_file and uploaded_file.filename:
+                new_filename = _save_product_image(uploaded_file)
+                data["image_filename"] = new_filename
+            elif remove_image:
+                data["image_filename"] = None
+            else:
+                data["image_filename"] = old_filename
+
+            data["product_id"] = product_id
+            try:
+                execute_query(UPDATE_PRODUCT_SQL, data)
+            except errors.UniqueViolation:
+                _remove_product_image(new_filename)
+                form_errors["stock_code"] = "Another product already uses this stock code."
+            except errors.ForeignKeyViolation:
+                _remove_product_image(new_filename)
+                flash("Selected category or supplier no longer exists.", "danger")
+            except Exception:
+                _remove_product_image(new_filename)
+                raise
+            else:
+                if (new_filename or remove_image) and old_filename and old_filename != new_filename:
+                    _remove_product_image(old_filename)
+                flash(
+                    f"Product #{product_id} ({data['product_name']}) updated "
+                    f"(stock: {data['stock_quantity']}).",
+                    "success",
+                )
+                return redirect(url_for("products.list_products"))
+
+        form_state = dict(request.form)
+        form_state["image_filename"] = product["image_filename"]
+        return render_template(
+            "products/form.html",
+            product=form_state,
+            product_id=product_id,
+            categories=categories,
+            suppliers=suppliers,
+            errors=form_errors,
+        ), 400
+
+    return render_template(
+        "products/form.html",
+        product=product,
+        product_id=product_id,
+        categories=categories,
+        suppliers=suppliers,
+        errors={},
+    )
+
+
+@products_bp.route("/<int:product_id>/stock", methods=["POST"])
+def adjust_product_stock(product_id: int):
+    """Atomically adjust a product's stock quantity by a positive or negative delta."""
+    product = get_product(product_id)
+    if product is None:
+        flash(f"Product #{product_id} does not exist.", "warning")
+        return redirect(url_for("products.list_products"))
+
+    raw_delta = (request.form.get("delta") or "").strip()
+    try:
+        delta = int(raw_delta)
+    except ValueError:
+        flash("Stock adjustment must be a whole number.", "danger")
+        return redirect(url_for("products.list_products"))
+
+    if delta == 0:
+        flash("Stock adjustment was 0; no changes made.", "info")
+        return redirect(url_for("products.list_products"))
+
+    updated = execute_query(ADJUST_PRODUCT_STOCK_SQL, (delta, product_id, delta), returning=True)
+    if updated is None:
+        flash(
+            f"Cannot adjust stock for {product['product_name']} by {delta:+d}: "
+            "stock quantity cannot go below 0.",
+            "danger",
+        )
+    else:
+        flash(
+            f"Stock for {product['product_name']} adjusted by {delta:+d} "
+            f"(new stock: {updated['stock_quantity']}).",
+            "success",
+        )
+    return redirect(url_for("products.list_products"))
