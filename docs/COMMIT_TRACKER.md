@@ -78,7 +78,7 @@
 - [x] **44.** `feat(products): build product creation form with file upload for product image`
 - [x] **45.** `feat(products): implement secure file storage and image path persistence`
 - [x] **46.** `feat(products): implement product edit route with stock quantity adjustment`
-- [ ] **47.** `feat(products): implement product delete functionality with constraint safety`
+- [x] **47.** `feat(products): implement product delete functionality with constraint safety`
 
 ---
 

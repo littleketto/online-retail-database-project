@@ -513,3 +513,36 @@ def adjust_product_stock(product_id: int):
             "success",
         )
     return redirect(url_for("products.list_products"))
+
+
+@products_bp.route("/<int:product_id>/delete", methods=["POST"])
+def delete_product(product_id: int):
+    """Delete a product unless it is referenced by order_items (ON DELETE RESTRICT)."""
+    product = get_product(product_id)
+    if product is None:
+        flash(f"Product #{product_id} does not exist.", "warning")
+        return redirect(url_for("products.list_products"))
+
+    order_item_count = get_product_order_item_count(product_id)
+    if order_item_count:
+        flash(
+            f"Product #{product_id} ({product['product_name']}) is referenced by "
+            f"{order_item_count} order item{'s' if order_item_count != 1 else ''} "
+            "and cannot be deleted.",
+            "danger",
+        )
+        return redirect(url_for("products.list_products"))
+
+    try:
+        # Product reviews are removed via ON DELETE CASCADE
+        execute_query(DELETE_PRODUCT_SQL, (product_id,))
+    except errors.ForeignKeyViolation:
+        flash(
+            f"Product #{product_id} ({product['product_name']}) is still referenced by "
+            "other records and was not deleted.",
+            "danger",
+        )
+    else:
+        _remove_product_image(product["image_filename"])
+        flash(f"Product #{product_id} ({product['product_name']}) was deleted.", "success")
+    return redirect(url_for("products.list_products"))
