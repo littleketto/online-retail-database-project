@@ -76,7 +76,7 @@
 - [x] **42.** `feat(products): write raw SQL queries for product catalog with category and supplier joins`
 - [x] **43.** `feat(products): implement product list view with category dropdown filter`
 - [x] **44.** `feat(products): build product creation form with file upload for product image`
-- [ ] **45.** `feat(products): implement secure file storage and image path persistence`
+- [x] **45.** `feat(products): implement secure file storage and image path persistence`
 - [ ] **46.** `feat(products): implement product edit route with stock quantity adjustment`
 - [ ] **47.** `feat(products): implement product delete functionality with constraint safety`
 

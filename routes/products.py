@@ -1,9 +1,12 @@
 """Products module: raw SQL queries and Flask routes for the products table."""
 from decimal import Decimal, InvalidOperation
 from math import ceil
+import os
+import uuid
 
-from flask import Blueprint, flash, redirect, render_template, request, url_for
+from flask import Blueprint, abort, current_app, flash, redirect, render_template, request, url_for
 from psycopg2 import errors
+from werkzeug.utils import secure_filename
 
 from config import Config
 from db import execute_query, fetch_all, fetch_one
@@ -166,6 +169,50 @@ def _is_allowed_image(filename: str) -> bool:
     return ext in Config.ALLOWED_EXTENSIONS
 
 
+def _get_upload_folder() -> str:
+    """Return the configured product image upload directory, creating it if needed."""
+    upload_folder = current_app.config.get("UPLOAD_FOLDER", Config.UPLOAD_FOLDER)
+    os.makedirs(upload_folder, exist_ok=True)
+    return upload_folder
+
+
+def _save_product_image(uploaded_file) -> str | None:
+    """Securely store an uploaded product image and return its relative filename."""
+    if not uploaded_file or not uploaded_file.filename:
+        return None
+
+    original_name = secure_filename(uploaded_file.filename)
+    if not original_name or not _is_allowed_image(original_name):
+        return None
+
+    stem, ext = os.path.splitext(original_name)
+    safe_stem = (stem[:80] or "product").strip("._-") or "product"
+    unique_filename = f"{uuid.uuid4().hex[:12]}_{safe_stem}{ext.lower()}"
+
+    upload_folder = _get_upload_folder()
+    target_path = os.path.join(upload_folder, unique_filename)
+    uploaded_file.save(target_path)
+    return unique_filename
+
+
+def _remove_product_image(filename: str | None) -> None:
+    """Safely delete a stored product image inside the upload directory."""
+    if not filename:
+        return
+    safe_name = os.path.basename(filename)
+    if safe_name != filename:
+        return
+    upload_folder = os.path.realpath(_get_upload_folder())
+    target_path = os.path.realpath(os.path.join(upload_folder, safe_name))
+    if not target_path.startswith(upload_folder + os.sep):
+        return
+    try:
+        if os.path.isfile(target_path):
+            os.remove(target_path)
+    except OSError:
+        pass
+
+
 def validate_product_form(form, files=None, exclude_id: int = None):
     """Clean and validate submitted product fields. Returns (data, errors)."""
     data, form_errors = {}, {}
@@ -298,6 +345,11 @@ def create_product():
     if request.method == "POST":
         data, form_errors = validate_product_form(request.form, request.files)
         if not form_errors:
+            saved_filename = None
+            uploaded_file = request.files.get("product_image")
+            if uploaded_file and uploaded_file.filename:
+                saved_filename = _save_product_image(uploaded_file)
+                data["image_filename"] = saved_filename
             try:
                 created = execute_query(INSERT_PRODUCT_SQL, data, returning=True)
                 flash(
@@ -306,9 +358,14 @@ def create_product():
                 )
                 return redirect(url_for("products.list_products"))
             except errors.UniqueViolation:
+                _remove_product_image(saved_filename)
                 form_errors["stock_code"] = "Another product already uses this stock code."
             except errors.ForeignKeyViolation:
+                _remove_product_image(saved_filename)
                 flash("Selected category or supplier no longer exists.", "danger")
+            except Exception:
+                _remove_product_image(saved_filename)
+                raise
         return render_template(
             "products/form.html",
             product=request.form,
