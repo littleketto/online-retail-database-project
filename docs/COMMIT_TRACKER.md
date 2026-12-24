@@ -83,8 +83,8 @@
 ---
 
 ## Phase 8: Suppliers Module (Owner: Member 3)
-- [ ] **48.** `feat(suppliers): write raw SQL queries for suppliers and supplied products count`
-- [ ] **49.** `feat(suppliers): implement supplier list view with country filter`
+- [x] **48.** `feat(suppliers): write raw SQL queries for suppliers and supplied products count`
+- [x] **49.** `feat(suppliers): implement supplier list view with country filter`
 - [ ] **50.** `feat(suppliers): create new supplier form with email, phone and lead time inputs`
 - [ ] **51.** `feat(suppliers): implement supplier update form and contact detail editor`
 - [ ] **52.** `feat(suppliers): implement supplier delete route with related product check`
