@@ -1,5 +1,5 @@
 """Suppliers module: raw SQL queries and Flask routes for the suppliers table."""
-from flask import Blueprint
+from flask import Blueprint, render_template, request
 
 from db import fetch_all, fetch_one
 
@@ -134,3 +134,25 @@ def is_company_name_taken(company_name: str, exclude_id: int = None) -> bool:
 def is_contact_email_taken(contact_email: str, exclude_id: int = None) -> bool:
     """Check whether another supplier already uses this contact email (case-insensitive)."""
     return fetch_one(CONTACT_EMAIL_TAKEN_SQL, (contact_email, exclude_id, exclude_id)) is not None
+
+
+# ---------------------------------------------------------------------------
+# Routes
+# ---------------------------------------------------------------------------
+
+@suppliers_bp.route("/")
+def list_suppliers():
+    """Supplier directory with free-text search and a country filter."""
+    search = request.args.get("q", "").strip()
+    country = request.args.get("country", "").strip()
+
+    suppliers = list_supplier_directory(search, country)
+
+    return render_template(
+        "suppliers/list.html",
+        suppliers=suppliers,
+        countries=country_summary(),
+        total=len(suppliers),
+        search=search,
+        country=country,
+    )
