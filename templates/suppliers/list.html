@@ -1,0 +1,88 @@
+{% extends "base.html" %}
+
+{% block title %}Suppliers{% endblock %}
+
+{% block content %}
+<div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
+    <div>
+        <h1 class="h3 mb-0">Suppliers</h1>
+        <div class="text-muted small">
+            {{ total }} supplier{{ "" if total == 1 else "s" }}{% if country %} in {{ country }}{% endif %}{% if search %} matching &ldquo;{{ search }}&rdquo;{% endif %}
+        </div>
+    </div>
+</div>
+
+{# Search plus country filter #}
+<form method="get" action="{{ url_for('suppliers.list_suppliers') }}" class="row g-2 mb-3" role="search">
+    <div class="col-md-7">
+        <div class="input-group">
+            <span class="input-group-text bg-white"><i class="bi bi-search"></i></span>
+            <input type="search" name="q" value="{{ search }}" class="form-control"
+                   placeholder="Search by company, contact, email or phone" aria-label="Search suppliers">
+        </div>
+    </div>
+    <div class="col-md-3">
+        <select name="country" class="form-select" aria-label="Filter by country">
+            <option value="">All countries</option>
+            {% for item in countries %}
+            <option value="{{ item.country }}"{% if item.country == country %} selected{% endif %}>{{ item.country }} ({{ item.supplier_count }})</option>
+            {% endfor %}
+        </select>
+    </div>
+    <div class="col-md-2 d-flex gap-2">
+        <button type="submit" class="btn btn-outline-primary flex-fill">Filter</button>
+        {% if search or country %}
+        <a href="{{ url_for('suppliers.list_suppliers') }}" class="btn btn-outline-secondary"
+           title="Clear filters" aria-label="Clear filters"><i class="bi bi-x-lg"></i></a>
+        {% endif %}
+    </div>
+</form>
+
+<div class="card card-shadow">
+    {% if suppliers %}
+    <div class="table-responsive">
+        <table class="table table-modern table-hover mb-0">
+            <thead>
+                <tr>
+                    <th>Company</th>
+                    <th>Contact</th>
+                    <th>Country</th>
+                    <th class="text-end">Lead time</th>
+                    <th class="text-end">Products</th>
+                    <th class="text-end">Stock</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for supplier in suppliers %}
+                <tr>
+                    <td>
+                        <span class="fw-semibold">{{ supplier.company_name }}</span>
+                        <div class="text-muted small">#{{ supplier.supplier_id }}</div>
+                    </td>
+                    <td>
+                        {{ supplier.contact_name }}
+                        <div class="small">
+                            <a href="mailto:{{ supplier.contact_email }}" class="text-decoration-none">{{ supplier.contact_email }}</a>
+                        </div>
+                        {% if supplier.contact_phone %}<div class="text-muted small">{{ supplier.contact_phone }}</div>{% endif %}
+                    </td>
+                    <td>
+                        <a href="{{ url_for('suppliers.list_suppliers', country=supplier.country) }}"
+                           class="badge text-bg-light text-decoration-none">{{ supplier.country }}</a>
+                    </td>
+                    <td class="text-end text-nowrap">{{ supplier.lead_time_days }} day{{ "" if supplier.lead_time_days == 1 else "s" }}</td>
+                    <td class="text-end">{{ supplier.product_count }}</td>
+                    <td class="text-end">{{ "{:,}".format(supplier.total_stock) }}</td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% else %}
+    <div class="empty-state">
+        <i class="bi bi-building"></i>
+        {% if search or country %}No suppliers match the current filters.{% else %}No suppliers yet.{% endif %}
+    </div>
+    {% endif %}
+</div>
+{% endblock %}
