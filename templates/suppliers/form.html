@@ -1,0 +1,97 @@
+{% extends "base.html" %}
+
+{% block title %}{{ "Edit supplier" if supplier_id is defined else "New supplier" }}{% endblock %}
+
+{% block content %}
+{% set is_edit = supplier_id is defined %}
+<nav aria-label="breadcrumb">
+    <ol class="breadcrumb small mb-2">
+        <li class="breadcrumb-item"><a href="{{ url_for('suppliers.list_suppliers') }}">Suppliers</a></li>
+        <li class="breadcrumb-item active" aria-current="page">{{ "Edit #" ~ supplier_id if is_edit else "New" }}</li>
+    </ol>
+</nav>
+<h1 class="h3 mb-3">{% if is_edit %}Edit supplier #{{ supplier_id }}{% else %}New supplier{% endif %}</h1>
+
+<div class="card card-shadow">
+    <div class="card-body p-4">
+        <form method="post" class="needs-validation" novalidate>
+            <h2 class="h6 text-uppercase text-muted mb-3">Company Details</h2>
+            <div class="row g-3 mb-4">
+                <div class="col-md-6">
+                    <label for="company_name" class="form-label">
+                        Company name <span class="text-danger">*</span>
+                    </label>
+                    <input type="text" id="company_name" name="company_name" maxlength="120" required
+                           value="{{ supplier.get('company_name') or '' }}"
+                           placeholder="e.g. Thames Valley Homeware Ltd"
+                           class="form-control{% if errors.get('company_name') %} is-invalid{% endif %}">
+                    <div class="invalid-feedback">{{ errors.get("company_name") or "" }}</div>
+                </div>
+
+                <div class="col-md-3">
+                    <label for="country" class="form-label">
+                        Country <span class="text-danger">*</span>
+                    </label>
+                    <input type="text" id="country" name="country" maxlength="60" required
+                           value="{{ supplier.get('country') or '' }}"
+                           placeholder="e.g. United Kingdom"
+                           class="form-control{% if errors.get('country') %} is-invalid{% endif %}">
+                    <div class="invalid-feedback">{{ errors.get("country") or "" }}</div>
+                </div>
+
+                <div class="col-md-3">
+                    <label for="lead_time_days" class="form-label">
+                        Lead time (days) <span class="text-danger">*</span>
+                    </label>
+                    <input type="number" id="lead_time_days" name="lead_time_days" min="0" step="1" required
+                           value="{{ supplier.get('lead_time_days') if supplier.get('lead_time_days') is not none and supplier.get('lead_time_days') != '' else '7' }}"
+                           class="form-control{% if errors.get('lead_time_days') %} is-invalid{% endif %}">
+                    <div class="invalid-feedback">{{ errors.get("lead_time_days") or "" }}</div>
+                </div>
+            </div>
+
+            <h2 class="h6 text-uppercase text-muted mb-3">Contact Details</h2>
+            <div class="row g-3">
+                <div class="col-md-4">
+                    <label for="contact_name" class="form-label">
+                        Contact name <span class="text-danger">*</span>
+                    </label>
+                    <input type="text" id="contact_name" name="contact_name" maxlength="80" required
+                           value="{{ supplier.get('contact_name') or '' }}"
+                           placeholder="e.g. Sarah Jenkins"
+                           class="form-control{% if errors.get('contact_name') %} is-invalid{% endif %}">
+                    <div class="invalid-feedback">{{ errors.get("contact_name") or "" }}</div>
+                </div>
+
+                <div class="col-md-4">
+                    <label for="contact_email" class="form-label">
+                        Contact email <span class="text-danger">*</span>
+                    </label>
+                    <input type="email" id="contact_email" name="contact_email" maxlength="120" required
+                           value="{{ supplier.get('contact_email') or '' }}"
+                           placeholder="e.g. sales@example.co.uk"
+                           class="form-control{% if errors.get('contact_email') %} is-invalid{% endif %}">
+                    <div class="invalid-feedback">{{ errors.get("contact_email") or "" }}</div>
+                </div>
+
+                <div class="col-md-4">
+                    <label for="contact_phone" class="form-label">Contact phone</label>
+                    <input type="tel" id="contact_phone" name="contact_phone" maxlength="30"
+                           value="{{ supplier.get('contact_phone') or '' }}"
+                           placeholder="e.g. +44 20 7946 0123"
+                           class="form-control{% if errors.get('contact_phone') %} is-invalid{% endif %}">
+                    <div class="form-text">Optional.</div>
+                    <div class="invalid-feedback">{{ errors.get("contact_phone") or "" }}</div>
+                </div>
+            </div>
+
+            <div class="d-flex justify-content-end gap-2 mt-4">
+                <a href="{{ url_for('suppliers.list_suppliers') }}" class="btn btn-outline-secondary">Cancel</a>
+                <button type="submit" class="btn btn-primary">
+                    <i class="bi bi-check-lg me-1"></i>{{ "Save changes" if is_edit else "Create supplier" }}
+                </button>
+            </div>
+        </form>
+    </div>
+</div>
+{% endblock %}

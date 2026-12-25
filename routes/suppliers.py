@@ -1,7 +1,10 @@
 """Suppliers module: raw SQL queries and Flask routes for the suppliers table."""
-from flask import Blueprint, render_template, request
+import re
 
-from db import fetch_all, fetch_one
+from flask import Blueprint, abort, flash, redirect, render_template, request, url_for
+from psycopg2 import errors
+
+from db import execute_query, fetch_all, fetch_one
 
 suppliers_bp = Blueprint("suppliers", __name__, url_prefix="/suppliers")
 
@@ -137,6 +140,72 @@ def is_contact_email_taken(contact_email: str, exclude_id: int = None) -> bool:
 
 
 # ---------------------------------------------------------------------------
+# Form validation
+# ---------------------------------------------------------------------------
+
+EMAIL_PATTERN = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+
+
+def validate_supplier_form(form, exclude_id: int = None):
+    """Clean and validate submitted supplier fields. Returns (data, errors)."""
+    data, form_errors = {}, {}
+
+    company_name = (form.get("company_name") or "").strip()
+    if not company_name:
+        form_errors["company_name"] = "Company name is required."
+    elif len(company_name) > 120:
+        form_errors["company_name"] = "Company name must be at most 120 characters."
+    elif is_company_name_taken(company_name, exclude_id=exclude_id):
+        form_errors["company_name"] = "Another supplier already uses this company name."
+    data["company_name"] = company_name
+
+    contact_name = (form.get("contact_name") or "").strip()
+    if not contact_name:
+        form_errors["contact_name"] = "Contact name is required."
+    elif len(contact_name) > 80:
+        form_errors["contact_name"] = "Contact name must be at most 80 characters."
+    data["contact_name"] = contact_name
+
+    contact_email = (form.get("contact_email") or "").strip().lower()
+    if not contact_email:
+        form_errors["contact_email"] = "Contact email is required."
+    elif len(contact_email) > 120:
+        form_errors["contact_email"] = "Contact email must be at most 120 characters."
+    elif not EMAIL_PATTERN.match(contact_email):
+        form_errors["contact_email"] = "Enter a valid email address."
+    elif is_contact_email_taken(contact_email, exclude_id=exclude_id):
+        form_errors["contact_email"] = "Another supplier already uses this contact email."
+    data["contact_email"] = contact_email
+
+    contact_phone = (form.get("contact_phone") or "").strip()
+    if len(contact_phone) > 30:
+        form_errors["contact_phone"] = "Contact phone must be at most 30 characters."
+    data["contact_phone"] = contact_phone or None
+
+    country = (form.get("country") or "").strip()
+    if not country:
+        form_errors["country"] = "Country is required."
+    elif len(country) > 60:
+        form_errors["country"] = "Country must be at most 60 characters."
+    data["country"] = country
+
+    raw_lead_time = (form.get("lead_time_days") or "").strip()
+    if not raw_lead_time:
+        data["lead_time_days"] = 7
+    else:
+        try:
+            lead_time_days = int(raw_lead_time)
+            if lead_time_days < 0:
+                form_errors["lead_time_days"] = "Lead time cannot be negative."
+            data["lead_time_days"] = lead_time_days
+        except ValueError:
+            form_errors["lead_time_days"] = "Enter a valid non-negative whole number."
+            data["lead_time_days"] = raw_lead_time
+
+    return data, form_errors
+
+
+# ---------------------------------------------------------------------------
 # Routes
 # ---------------------------------------------------------------------------
 
@@ -156,3 +225,33 @@ def list_suppliers():
         search=search,
         country=country,
     )
+
+
+@suppliers_bp.route("/new", methods=["GET", "POST"])
+def create_supplier():
+    """Render and handle the new supplier creation form."""
+    if request.method == "POST":
+        data, form_errors = validate_supplier_form(request.form)
+        if not form_errors:
+            try:
+                created = execute_query(INSERT_SUPPLIER_SQL, data, returning=True)
+            except errors.UniqueViolation:
+                if is_company_name_taken(data["company_name"]):
+                    form_errors["company_name"] = "Another supplier already uses this company name."
+                if is_contact_email_taken(data["contact_email"]):
+                    form_errors["contact_email"] = "Another supplier already uses this contact email."
+                if not form_errors:
+                    flash("Supplier company name or contact email already exists.", "danger")
+            else:
+                flash(
+                    f"Supplier #{created['supplier_id']} ({data['company_name']}) created.",
+                    "success",
+                )
+                return redirect(url_for("suppliers.list_suppliers"))
+        return render_template(
+            "suppliers/form.html",
+            supplier=request.form,
+            errors=form_errors,
+        ), 400
+
+    return render_template("suppliers/form.html", supplier={}, errors={})

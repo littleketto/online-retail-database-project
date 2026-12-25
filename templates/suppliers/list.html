@@ -10,6 +10,9 @@
             {{ total }} supplier{{ "" if total == 1 else "s" }}{% if country %} in {{ country }}{% endif %}{% if search %} matching &ldquo;{{ search }}&rdquo;{% endif %}
         </div>
     </div>
+    <a href="{{ url_for('suppliers.create_supplier') }}" class="btn btn-primary">
+        <i class="bi bi-plus-lg me-1"></i>New supplier
+    </a>
 </div>
 
 {# Search plus country filter #}
