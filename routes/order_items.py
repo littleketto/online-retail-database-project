@@ -1,7 +1,8 @@
 """Order items module: raw SQL queries and Flask routes for the order_items table."""
 from decimal import Decimal, ROUND_HALF_UP
+from math import ceil
 
-from flask import Blueprint
+from flask import Blueprint, abort, render_template, request
 
 from db import fetch_all, fetch_one
 
@@ -174,3 +175,76 @@ def list_product_options() -> list:
 def list_order_options() -> list:
     """Return recent orders for filtering or adding items."""
     return fetch_all(LIST_ORDER_OPTIONS_SQL)
+
+
+# ---------------------------------------------------------------------------
+# Routes
+# ---------------------------------------------------------------------------
+
+PER_PAGE = 20
+
+
+def _parse_optional_int(value: str):
+    """Parse a positive integer query parameter, returning None if blank or invalid."""
+    raw = (value or "").strip()
+    if not raw:
+        return None
+    try:
+        parsed = int(raw)
+    except ValueError:
+        return None
+    return parsed if parsed > 0 else None
+
+
+@order_items_bp.route("/")
+def list_order_items():
+    """Display paginated order items across all orders with search and order filter."""
+    search = (request.args.get("q") or "").strip()
+    order_id = _parse_optional_int(request.args.get("order_id"))
+    page = _parse_optional_int(request.args.get("page")) or 1
+
+    total = count_order_items(search=search, order_id=order_id)
+    total_pages = max(ceil(total / PER_PAGE), 1)
+    page = min(page, total_pages)
+    offset = (page - 1) * PER_PAGE
+
+    items = list_order_items_page(
+        search=search,
+        order_id=order_id,
+        limit=PER_PAGE,
+        offset=offset,
+    )
+    orders = list_order_options()
+
+    return render_template(
+        "order_items/list.html",
+        items=items,
+        orders=orders,
+        search=search,
+        order_id=order_id,
+        page=page,
+        total=total,
+        total_pages=total_pages,
+    )
+
+
+@order_items_bp.route("/order/<int:order_id>")
+def order_detail_items(order_id: int):
+    """Display order header and its line items table."""
+    order = get_order_header(order_id)
+    if order is None:
+        abort(404)
+
+    items = list_items_for_order(order_id)
+    products = list_product_options()
+    items_subtotal = sum((item["line_total"] for item in items), Decimal("0.00"))
+    total_units = sum(item["quantity"] for item in items)
+
+    return render_template(
+        "order_items/order_detail.html",
+        order=order,
+        items=items,
+        products=products,
+        items_subtotal=items_subtotal,
+        total_units=total_units,
+    )

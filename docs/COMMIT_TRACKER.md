@@ -102,7 +102,7 @@
 
 ## Phase 10: Order Items Module (Owner: Member 4)
 - [x] **58.** `feat(order-items): write raw SQL queries for order line items with subtotal math`
-- [ ] **59.** `feat(order-items): implement order items table within order detail page`
+- [x] **59.** `feat(order-items): implement order items table within order detail page`
 - [ ] **60.** `feat(order-items): create add item modal with product selector and price auto-fill`
 - [ ] **61.** `feat(order-items): implement item quantity update route recalculating order total`
 - [ ] **62.** `feat(order-items): implement item removal route with order total update`

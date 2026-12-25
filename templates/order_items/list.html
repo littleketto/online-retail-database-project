@@ -1,0 +1,129 @@
+{% extends "base.html" %}
+
+{% block title %}Order Items{% endblock %}
+
+{% block content %}
+<div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
+    <div>
+        <h1 class="h3 mb-0">Order Items</h1>
+        <div class="text-muted small">
+            {{ total }} line item{{ "" if total == 1 else "s" }}
+            {% if search %} matching &ldquo;{{ search }}&rdquo;{% endif %}
+        </div>
+    </div>
+</div>
+
+<form method="get" action="{{ url_for('order_items.list_order_items') }}" class="row g-2 mb-3" role="search">
+    <div class="col-md-6">
+        <div class="input-group">
+            <span class="input-group-text bg-white"><i class="bi bi-search"></i></span>
+            <input type="search" name="q" value="{{ search }}" class="form-control"
+                   placeholder="Search by invoice no, stock code, product name, customer or notes"
+                   aria-label="Search order items">
+        </div>
+    </div>
+    <div class="col-md-4">
+        <select name="order_id" class="form-select" aria-label="Filter by order">
+            <option value="">All orders</option>
+            {% for o in orders %}
+            <option value="{{ o.order_id }}"{% if o.order_id == order_id %} selected{% endif %}>
+                {{ o.invoice_no }} (#{{ o.order_id }}) — {{ o.first_name }} {{ o.last_name }}
+            </option>
+            {% endfor %}
+        </select>
+    </div>
+    <div class="col-md-2 d-flex gap-2">
+        <button type="submit" class="btn btn-outline-primary flex-fill">Filter</button>
+        {% if search or order_id %}
+        <a href="{{ url_for('order_items.list_order_items') }}" class="btn btn-outline-secondary"
+           title="Clear filters" aria-label="Clear filters"><i class="bi bi-x-lg"></i></a>
+        {% endif %}
+    </div>
+</form>
+
+<div class="card card-shadow">
+    {% if items %}
+    <div class="table-responsive">
+        <table class="table table-modern table-hover align-middle mb-0">
+            <thead>
+                <tr>
+                    <th>Order</th>
+                    <th>Product</th>
+                    <th class="text-end">Qty</th>
+                    <th class="text-end">Unit Price</th>
+                    <th class="text-end">Discount</th>
+                    <th class="text-end">Line Total</th>
+                    <th class="text-end">Manage</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for item in items %}
+                <tr>
+                    <td class="text-nowrap">
+                        <a href="{{ url_for('order_items.order_detail_items', order_id=item.order_id) }}"
+                           class="fw-semibold text-decoration-none">{{ item.invoice_no }}</a>
+                        <div class="text-muted small">{{ item.first_name }} {{ item.last_name }}</div>
+                    </td>
+                    <td>
+                        <div class="fw-semibold">{{ item.product_name }}</div>
+                        <div class="text-muted small">
+                            <code>{{ item.stock_code }}</code>
+                            {% if item.item_notes %} &middot; {{ item.item_notes|truncate(50) }}{% endif %}
+                        </div>
+                    </td>
+                    <td class="text-end">{{ item.quantity }}</td>
+                    <td class="text-end text-nowrap">&pound;{{ "{:,.2f}".format(item.unit_price) }}</td>
+                    <td class="text-end text-nowrap">{{ "{:.0f}%".format(item.discount_rate * 100) }}</td>
+                    <td class="text-end text-nowrap fw-semibold">&pound;{{ "{:,.2f}".format(item.line_total) }}</td>
+                    <td class="text-end text-nowrap">
+                        <a href="{{ url_for('order_items.order_detail_items', order_id=item.order_id) }}"
+                           class="btn btn-sm btn-outline-primary" title="Open order item editor">
+                            <i class="bi bi-list-check me-1"></i>Order Items
+                        </a>
+                    </td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% if total_pages > 1 %}
+    <div class="card-footer bg-white d-flex justify-content-between align-items-center">
+        <span class="text-muted small">Page {{ page }} of {{ total_pages }}</span>
+        <nav aria-label="Order items pagination">
+            <ul class="pagination pagination-sm mb-0">
+                <li class="page-item{% if page <= 1 %} disabled{% endif %}">
+                    <a class="page-link"
+                       href="{{ url_for('order_items.list_order_items', page=page - 1, q=search, order_id=order_id or '') }}">
+                        Previous
+                    </a>
+                </li>
+                {% for p in range(1, total_pages + 1) %}
+                {% if p == 1 or p == total_pages or (p >= page - 2 and p <= page + 2) %}
+                <li class="page-item{% if p == page %} active{% endif %}">
+                    <a class="page-link"
+                       href="{{ url_for('order_items.list_order_items', page=p, q=search, order_id=order_id or '') }}">
+                        {{ p }}
+                    </a>
+                </li>
+                {% elif p == page - 3 or p == page + 3 %}
+                <li class="page-item disabled"><span class="page-link">&hellip;</span></li>
+                {% endif %}
+                {% endfor %}
+                <li class="page-item{% if page >= total_pages %} disabled{% endif %}">
+                    <a class="page-link"
+                       href="{{ url_for('order_items.list_order_items', page=page + 1, q=search, order_id=order_id or '') }}">
+                        Next
+                    </a>
+                </li>
+            </ul>
+        </nav>
+    </div>
+    {% endif %}
+    {% else %}
+    <div class="empty-state">
+        <i class="bi bi-list-check"></i>
+        {% if search or order_id %}No order items match the current filters.{% else %}No order items yet.{% endif %}
+    </div>
+    {% endif %}
+</div>
+{% endblock %}
