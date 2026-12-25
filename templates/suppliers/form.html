@@ -10,7 +10,14 @@
         <li class="breadcrumb-item active" aria-current="page">{{ "Edit #" ~ supplier_id if is_edit else "New" }}</li>
     </ol>
 </nav>
-<h1 class="h3 mb-3">{% if is_edit %}Edit supplier #{{ supplier_id }}{% else %}New supplier{% endif %}</h1>
+<div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
+    <h1 class="h3 mb-0">{% if is_edit %}Edit supplier #{{ supplier_id }}{% else %}New supplier{% endif %}</h1>
+    {% if is_edit and product_count is defined %}
+    <span class="badge text-bg-light border">
+        <i class="bi bi-box-seam me-1"></i>{{ product_count }} supplied product{{ "" if product_count == 1 else "s" }}
+    </span>
+    {% endif %}
+</div>
 
 <div class="card card-shadow">
     <div class="card-body p-4">

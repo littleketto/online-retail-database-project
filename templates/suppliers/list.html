@@ -53,6 +53,7 @@
                     <th class="text-end">Lead time</th>
                     <th class="text-end">Products</th>
                     <th class="text-end">Stock</th>
+                    <th class="text-end">Actions</th>
                 </tr>
             </thead>
             <tbody>
@@ -76,6 +77,12 @@
                     <td class="text-end text-nowrap">{{ supplier.lead_time_days }} day{{ "" if supplier.lead_time_days == 1 else "s" }}</td>
                     <td class="text-end">{{ supplier.product_count }}</td>
                     <td class="text-end">{{ "{:,}".format(supplier.total_stock) }}</td>
+                    <td class="text-end text-nowrap">
+                        <a href="{{ url_for('suppliers.edit_supplier', supplier_id=supplier.supplier_id) }}"
+                           class="btn btn-sm btn-outline-secondary" title="Edit supplier">
+                            <i class="bi bi-pencil"></i><span class="d-none d-lg-inline ms-1">Edit</span>
+                        </a>
+                    </td>
                 </tr>
                 {% endfor %}
             </tbody>

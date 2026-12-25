@@ -255,3 +255,47 @@ def create_supplier():
         ), 400
 
     return render_template("suppliers/form.html", supplier={}, errors={})
+
+
+@suppliers_bp.route("/<int:supplier_id>/edit", methods=["GET", "POST"])
+def edit_supplier(supplier_id: int):
+    """Edit an existing supplier's company details and contact information."""
+    supplier = get_supplier(supplier_id)
+    if supplier is None:
+        abort(404)
+
+    if request.method == "POST":
+        data, form_errors = validate_supplier_form(request.form, exclude_id=supplier_id)
+        if not form_errors:
+            data["supplier_id"] = supplier_id
+            try:
+                execute_query(UPDATE_SUPPLIER_SQL, data)
+            except errors.UniqueViolation:
+                if is_company_name_taken(data["company_name"], exclude_id=supplier_id):
+                    form_errors["company_name"] = "Another supplier already uses this company name."
+                if is_contact_email_taken(data["contact_email"], exclude_id=supplier_id):
+                    form_errors["contact_email"] = "Another supplier already uses this contact email."
+                if not form_errors:
+                    flash("Supplier company name or contact email already exists.", "danger")
+            else:
+                flash(
+                    f"Supplier #{supplier_id} ({data['company_name']}) updated.",
+                    "success",
+                )
+                return redirect(url_for("suppliers.list_suppliers"))
+
+        return render_template(
+            "suppliers/form.html",
+            supplier=request.form,
+            supplier_id=supplier_id,
+            product_count=supplier["product_count"],
+            errors=form_errors,
+        ), 400
+
+    return render_template(
+        "suppliers/form.html",
+        supplier=supplier,
+        supplier_id=supplier_id,
+        product_count=supplier["product_count"],
+        errors={},
+    )
