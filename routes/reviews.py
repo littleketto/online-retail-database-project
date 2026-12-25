@@ -1,0 +1,190 @@
+"""Reviews module: raw SQL queries and Flask routes for the reviews table."""
+from flask import Blueprint
+
+from db import fetch_all, fetch_one
+
+reviews_bp = Blueprint("reviews", __name__, url_prefix="/reviews")
+
+REVIEWS_PER_PAGE = 20
+VALID_RATINGS = (1, 2, 3, 4, 5)
+
+
+# ---------------------------------------------------------------------------
+# Raw SQL queries
+# ---------------------------------------------------------------------------
+
+# Optional rating (1-5), approval state ('approved'/'hidden'), product_id, and free-text search
+REVIEW_FILTER = (
+    "(%(rating)s IS NULL OR r.rating = %(rating)s) "
+    "AND (%(approval)s = '' "
+    "OR (%(approval)s = 'approved' AND r.is_approved = TRUE) "
+    "OR (%(approval)s = 'hidden' AND r.is_approved = FALSE)) "
+    "AND (%(product_id)s IS NULL OR r.product_id = %(product_id)s) "
+    "AND (%(search)s = '' "
+    "OR r.review_title ILIKE %(pattern)s "
+    "OR r.review_text ILIKE %(pattern)s "
+    "OR p.product_name ILIKE %(pattern)s "
+    "OR p.stock_code ILIKE %(pattern)s "
+    "OR CONCAT(c.first_name, ' ', c.last_name) ILIKE %(pattern)s "
+    "OR c.email ILIKE %(pattern)s)"
+)
+
+COUNT_REVIEWS_SQL = (
+    "SELECT COUNT(*) AS total "
+    "FROM reviews r "
+    "JOIN products p ON p.product_id = r.product_id "
+    "JOIN customers c ON c.customer_id = r.customer_id "
+    "WHERE " + REVIEW_FILTER
+)
+
+# Paginated reviews joined with product and customer details (newest first)
+LIST_REVIEWS_SQL = (
+    "SELECT r.review_id, r.product_id, r.customer_id, r.rating, "
+    "r.review_title, r.review_text, r.review_date, r.is_approved, "
+    "p.stock_code, p.product_name, "
+    "c.first_name, c.last_name, c.email, c.country "
+    "FROM reviews r "
+    "JOIN products p ON p.product_id = r.product_id "
+    "JOIN customers c ON c.customer_id = r.customer_id "
+    "WHERE " + REVIEW_FILTER + " "
+    "ORDER BY r.review_date DESC, r.review_id DESC "
+    "LIMIT %(limit)s OFFSET %(offset)s"
+)
+
+RATING_SUMMARY_SQL = (
+    "SELECT rating, COUNT(*) AS review_count "
+    "FROM reviews "
+    "GROUP BY rating "
+    "ORDER BY rating DESC"
+)
+
+REVIEW_OVERALL_STATS_SQL = (
+    "SELECT COUNT(*) AS total_reviews, "
+    "COALESCE(ROUND(AVG(rating)::numeric, 2), 0) AS avg_rating, "
+    "COUNT(*) FILTER (WHERE is_approved = TRUE) AS approved_count "
+    "FROM reviews"
+)
+
+GET_REVIEW_SQL = (
+    "SELECT r.review_id, r.product_id, r.customer_id, r.rating, "
+    "r.review_title, r.review_text, r.review_date, r.is_approved, "
+    "p.stock_code, p.product_name, "
+    "c.first_name, c.last_name, c.email "
+    "FROM reviews r "
+    "JOIN products p ON p.product_id = r.product_id "
+    "JOIN customers c ON c.customer_id = r.customer_id "
+    "WHERE r.review_id = %s"
+)
+
+LIST_PRODUCT_OPTIONS_SQL = (
+    "SELECT product_id, stock_code, product_name "
+    "FROM products "
+    "ORDER BY product_name ASC, product_id ASC"
+)
+
+LIST_CUSTOMER_OPTIONS_SQL = (
+    "SELECT customer_id, first_name, last_name, country "
+    "FROM customers "
+    "ORDER BY last_name ASC, first_name ASC, customer_id ASC"
+)
+
+PRODUCT_EXISTS_SQL = "SELECT product_id FROM products WHERE product_id = %s"
+CUSTOMER_EXISTS_SQL = "SELECT customer_id FROM customers WHERE customer_id = %s"
+
+INSERT_REVIEW_SQL = (
+    "INSERT INTO reviews "
+    "(product_id, customer_id, rating, review_title, review_text, is_approved) "
+    "VALUES (%(product_id)s, %(customer_id)s, %(rating)s, "
+    "%(review_title)s, %(review_text)s, %(is_approved)s) "
+    "RETURNING review_id"
+)
+
+UPDATE_REVIEW_SQL = (
+    "UPDATE reviews SET "
+    "product_id = %(product_id)s, customer_id = %(customer_id)s, "
+    "rating = %(rating)s, review_title = %(review_title)s, "
+    "review_text = %(review_text)s, is_approved = %(is_approved)s "
+    "WHERE review_id = %(review_id)s"
+)
+
+SET_REVIEW_APPROVAL_SQL = (
+    "UPDATE reviews SET is_approved = %s WHERE review_id = %s"
+)
+
+DELETE_REVIEW_SQL = "DELETE FROM reviews WHERE review_id = %s"
+
+
+def _filter_params(
+    search: str = "",
+    rating: int = None,
+    approval: str = "",
+    product_id: int = None,
+) -> dict:
+    """Build parameters for REVIEW_FILTER, escaping LIKE wildcards."""
+    search = (search or "").strip()
+    escaped = search.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    approval_value = approval if approval in ("approved", "hidden") else ""
+    rating_value = rating if rating in VALID_RATINGS else None
+    return {
+        "search": search,
+        "pattern": f"%{escaped}%",
+        "rating": rating_value,
+        "approval": approval_value,
+        "product_id": product_id,
+    }
+
+
+def count_reviews(
+    search: str = "",
+    rating: int = None,
+    approval: str = "",
+    product_id: int = None,
+) -> int:
+    """Return how many reviews match the given filters."""
+    return fetch_one(
+        COUNT_REVIEWS_SQL,
+        _filter_params(search=search, rating=rating, approval=approval, product_id=product_id),
+    )["total"]
+
+
+def list_reviews_page(
+    search: str = "",
+    rating: int = None,
+    approval: str = "",
+    product_id: int = None,
+    page: int = 1,
+    per_page: int = REVIEWS_PER_PAGE,
+) -> list:
+    """Return one page of reviews (newest first) joined with products and customers."""
+    params = _filter_params(search=search, rating=rating, approval=approval, product_id=product_id)
+    params["limit"] = per_page
+    params["offset"] = (max(page, 1) - 1) * per_page
+    return fetch_all(LIST_REVIEWS_SQL, params)
+
+
+def rating_summary() -> dict:
+    """Return {rating: count} for ratings 5 down to 1."""
+    counts = {star: 0 for star in reversed(VALID_RATINGS)}
+    for row in fetch_all(RATING_SUMMARY_SQL):
+        counts[row["rating"]] = row["review_count"]
+    return counts
+
+
+def review_overall_stats() -> dict:
+    """Return total review count, average rating, and approved review count."""
+    return fetch_one(REVIEW_OVERALL_STATS_SQL)
+
+
+def get_review(review_id: int):
+    """Return a single review joined with product and customer info, or None."""
+    return fetch_one(GET_REVIEW_SQL, (review_id,))
+
+
+def list_product_options() -> list:
+    """Return all products ordered for dropdown selection."""
+    return fetch_all(LIST_PRODUCT_OPTIONS_SQL)
+
+
+def list_customer_options() -> list:
+    """Return all customers ordered for dropdown selection."""
+    return fetch_all(LIST_CUSTOMER_OPTIONS_SQL)
