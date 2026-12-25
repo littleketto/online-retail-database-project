@@ -1,0 +1,157 @@
+{% extends "base.html" %}
+
+{% block title %}Reviews{% endblock %}
+
+{% block content %}
+<div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
+    <div>
+        <h1 class="h3 mb-0">Product Reviews</h1>
+        <div class="text-muted small">
+            {{ total }} review{{ "" if total == 1 else "s" }}
+            {% if rating %} &middot; {{ rating }}-star{% endif %}
+            {% if approval %} &middot; {{ approval|capitalize }}{% endif %}
+            {% if search %} matching &ldquo;{{ search }}&rdquo;{% endif %}
+            {% if stats and stats.total_reviews %}
+                &middot; Average: <strong class="text-dark">{{ "%.2f"|format(stats.avg_rating) }}</strong>
+                <span class="rating-stars"><i class="bi bi-star-fill"></i></span>
+            {% endif %}
+        </div>
+    </div>
+</div>
+
+{# Star rating filter pills #}
+<ul class="nav nav-pills flex-wrap gap-1 mb-3" aria-label="Filter reviews by rating">
+    <li class="nav-item">
+        <a class="nav-link py-1 px-3{% if not rating %} active{% endif %}"
+           href="{{ url_for('reviews.list_reviews', q=search or None, approval=approval or None, product_id=product_id or None) }}">
+            All <span class="badge rounded-pill text-bg-light ms-1">{{ stats.total_reviews if stats else 0 }}</span>
+        </a>
+    </li>
+    {% for star in [5, 4, 3, 2, 1] %}
+    <li class="nav-item">
+        <a class="nav-link py-1 px-3{% if rating == star %} active{% endif %}"
+           href="{{ url_for('reviews.list_reviews', rating=star, q=search or None, approval=approval or None, product_id=product_id or None) }}">
+            {{ star }} <i class="bi bi-star-fill small"></i>
+            <span class="badge rounded-pill text-bg-light ms-1">{{ rating_summary[star] }}</span>
+        </a>
+    </li>
+    {% endfor %}
+</ul>
+
+<form method="get" action="{{ url_for('reviews.list_reviews') }}" class="row g-2 mb-3" role="search">
+    {% if rating %}<input type="hidden" name="rating" value="{{ rating }}">{% endif %}
+    {% if product_id %}<input type="hidden" name="product_id" value="{{ product_id }}">{% endif %}
+    <div class="col-md-7">
+        <div class="input-group">
+            <span class="input-group-text bg-white"><i class="bi bi-search"></i></span>
+            <input type="search" name="q" value="{{ search }}" class="form-control"
+                   placeholder="Search by review title, text, product, stock code or customer"
+                   aria-label="Search reviews">
+        </div>
+    </div>
+    <div class="col-md-3">
+        <select name="approval" class="form-select" aria-label="Filter by approval status">
+            <option value="">All statuses</option>
+            <option value="approved"{% if approval == 'approved' %} selected{% endif %}>Approved</option>
+            <option value="hidden"{% if approval == 'hidden' %} selected{% endif %}>Hidden</option>
+        </select>
+    </div>
+    <div class="col-md-2 d-flex gap-2">
+        <button type="submit" class="btn btn-outline-primary flex-fill">Filter</button>
+        {% if search or rating or approval or product_id %}
+        <a href="{{ url_for('reviews.list_reviews') }}" class="btn btn-outline-secondary"
+           title="Clear filters" aria-label="Clear filters"><i class="bi bi-x-lg"></i></a>
+        {% endif %}
+    </div>
+</form>
+
+{% if reviews %}
+<div class="card card-shadow">
+    <div class="table-responsive">
+        <table class="table table-modern table-hover mb-0">
+            <thead>
+                <tr>
+                    <th>Rating</th>
+                    <th>Product</th>
+                    <th>Customer</th>
+                    <th>Review</th>
+                    <th>Date</th>
+                    <th>Status</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for review in reviews %}
+                <tr>
+                    <td class="text-nowrap">
+                        <span class="badge rounded-pill text-bg-light border me-1">
+                            <span class="rating-stars" aria-label="{{ review.rating }} out of 5 stars">
+                                {%- for i in range(1, 6) -%}
+                                    <i class="bi {{ 'bi-star-fill' if i <= review.rating else 'bi-star' }}"></i>
+                                {%- endfor -%}
+                            </span>
+                            <span class="ms-1 text-dark fw-semibold">{{ review.rating }}/5</span>
+                        </span>
+                    </td>
+                    <td>
+                        <div class="fw-semibold">{{ review.product_name }}</div>
+                        <div class="text-muted small"><code>{{ review.stock_code }}</code></div>
+                    </td>
+                    <td class="text-nowrap">
+                        <a href="{{ url_for('customers.customer_detail', customer_id=review.customer_id) }}"
+                           class="text-decoration-none">{{ review.first_name }} {{ review.last_name }}</a>
+                        <div class="text-muted small">#{{ review.customer_id }} &middot; {{ review.country }}</div>
+                    </td>
+                    <td>
+                        <div class="fw-semibold">{{ review.review_title }}</div>
+                        <div class="text-muted small">{{ review.review_text|truncate(100) }}</div>
+                    </td>
+                    <td class="text-nowrap text-muted small">
+                        {{ review.review_date.strftime("%d %b %Y") if review.review_date else "—" }}
+                    </td>
+                    <td class="text-nowrap">
+                        {% if review.is_approved %}
+                        <span class="badge-status badge-status-approved">Approved</span>
+                        {% else %}
+                        <span class="badge-status badge-status-hidden">Hidden</span>
+                        {% endif %}
+                    </td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</div>
+
+{% if total_pages > 1 %}
+<nav class="mt-3" aria-label="Review pages">
+    <ul class="pagination justify-content-center flex-wrap mb-0">
+        <li class="page-item{% if page <= 1 %} disabled{% endif %}">
+            <a class="page-link"
+               href="{{ url_for('reviews.list_reviews', q=search or None, rating=rating or None, approval=approval or None, product_id=product_id or None, page=page - 1) }}">&laquo; Previous</a>
+        </li>
+        {% for number in range(1, total_pages + 1) %}
+            {% if number == 1 or number == total_pages or (number >= page - 2 and number <= page + 2) %}
+            <li class="page-item{% if number == page %} active{% endif %}"{% if number == page %} aria-current="page"{% endif %}>
+                <a class="page-link"
+                   href="{{ url_for('reviews.list_reviews', q=search or None, rating=rating or None, approval=approval or None, product_id=product_id or None, page=number) }}">{{ number }}</a>
+            </li>
+            {% elif number == page - 3 or number == page + 3 %}
+            <li class="page-item disabled"><span class="page-link">&hellip;</span></li>
+            {% endif %}
+        {% endfor %}
+        <li class="page-item{% if page >= total_pages %} disabled{% endif %}">
+            <a class="page-link"
+               href="{{ url_for('reviews.list_reviews', q=search or None, rating=rating or None, approval=approval or None, product_id=product_id or None, page=page + 1) }}">Next &raquo;</a>
+        </li>
+    </ul>
+</nav>
+{% endif %}
+{% else %}
+<div class="card card-shadow">
+    <div class="empty-state">
+        <i class="bi bi-star"></i>
+        {% if search or rating or approval or product_id %}No reviews match the current filters.{% else %}No reviews yet.{% endif %}
+    </div>
+</div>
+{% endif %}
+{% endblock %}

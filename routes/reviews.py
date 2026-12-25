@@ -1,7 +1,10 @@
 """Reviews module: raw SQL queries and Flask routes for the reviews table."""
-from flask import Blueprint
+from math import ceil
 
-from db import fetch_all, fetch_one
+from flask import Blueprint, abort, flash, redirect, render_template, request, url_for
+from psycopg2 import errors
+
+from db import execute_query, fetch_all, fetch_one
 
 reviews_bp = Blueprint("reviews", __name__, url_prefix="/reviews")
 
@@ -188,3 +191,61 @@ def list_product_options() -> list:
 def list_customer_options() -> list:
     """Return all customers ordered for dropdown selection."""
     return fetch_all(LIST_CUSTOMER_OPTIONS_SQL)
+
+
+# ---------------------------------------------------------------------------
+# Routes
+# ---------------------------------------------------------------------------
+
+def _parse_optional_int(value: str):
+    """Parse a positive integer query/form parameter, returning None if blank or invalid."""
+    raw = (value or "").strip()
+    if not raw:
+        return None
+    try:
+        parsed = int(raw)
+    except ValueError:
+        return None
+    return parsed if parsed > 0 else None
+
+
+@reviews_bp.route("/")
+def list_reviews():
+    """Paginated product reviews table with star rating badges and filters."""
+    search = request.args.get("q", "").strip()
+    rating = _parse_optional_int(request.args.get("rating"))
+    if rating not in VALID_RATINGS:
+        rating = None
+    approval = request.args.get("approval", "").strip()
+    if approval not in ("approved", "hidden"):
+        approval = ""
+    product_id = _parse_optional_int(request.args.get("product_id"))
+
+    total = count_reviews(search=search, rating=rating, approval=approval, product_id=product_id)
+    total_pages = max(1, ceil(total / REVIEWS_PER_PAGE))
+    page = min(max(request.args.get("page", 1, type=int), 1), total_pages)
+
+    reviews = list_reviews_page(
+        search=search,
+        rating=rating,
+        approval=approval,
+        product_id=product_id,
+        page=page,
+        per_page=REVIEWS_PER_PAGE,
+    )
+    summary = rating_summary()
+    stats = review_overall_stats()
+
+    return render_template(
+        "reviews/list.html",
+        reviews=reviews,
+        search=search,
+        rating=rating,
+        approval=approval,
+        product_id=product_id,
+        rating_summary=summary,
+        stats=stats,
+        page=page,
+        total=total,
+        total_pages=total_pages,
+    )
