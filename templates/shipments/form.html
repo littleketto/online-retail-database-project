@@ -1,0 +1,113 @@
+{% extends "base.html" %}
+
+{% block title %}{{ "Edit shipment" if shipment_id is defined else "New shipment" }}{% endblock %}
+
+{% block content %}
+{% set is_edit = shipment_id is defined %}
+<nav aria-label="breadcrumb">
+    <ol class="breadcrumb small mb-2">
+        <li class="breadcrumb-item"><a href="{{ url_for('shipments.list_shipments') }}">Shipments</a></li>
+        <li class="breadcrumb-item active" aria-current="page">{{ "Edit #" ~ shipment_id if is_edit else "Dispatch New" }}</li>
+    </ol>
+</nav>
+<h1 class="h3 mb-3">{% if is_edit %}Edit shipment #{{ shipment_id }}{% else %}Dispatch new shipment{% endif %}</h1>
+
+<div class="card card-shadow">
+    <div class="card-body p-4">
+        <form method="post" class="needs-validation" novalidate>
+            <div class="row g-3">
+                <div class="col-md-6">
+                    <label for="order_id" class="form-label">
+                        Order <span class="text-danger">*</span>
+                    </label>
+                    <select id="order_id" name="order_id" required
+                            class="form-select{% if errors.get('order_id') %} is-invalid{% endif %}">
+                        <option value="">Select an order...</option>
+                        {% for o in orders %}
+                        <option value="{{ o.order_id }}"
+                                {% if (shipment.get('order_id')|string) == (o.order_id|string) %}selected{% endif %}>
+                            {{ o.invoice_no }} (#{{ o.order_id }}) — {{ o.first_name }} {{ o.last_name }} ({{ o.country }})
+                        </option>
+                        {% endfor %}
+                    </select>
+                    <div class="invalid-feedback">{{ errors.get("order_id") or "" }}</div>
+                </div>
+
+                <div class="col-md-6">
+                    <label for="carrier_name" class="form-label">
+                        Carrier <span class="text-danger">*</span>
+                    </label>
+                    <select id="carrier_name" name="carrier_name" required
+                            class="form-select{% if errors.get('carrier_name') %} is-invalid{% endif %}">
+                        <option value="">Select a carrier...</option>
+                        {% for c in carriers %}
+                        <option value="{{ c }}"{% if shipment.get('carrier_name') == c %} selected{% endif %}>{{ c }}</option>
+                        {% endfor %}
+                    </select>
+                    <div class="invalid-feedback">{{ errors.get("carrier_name") or "" }}</div>
+                </div>
+
+                <div class="col-md-6">
+                    <label for="tracking_number" class="form-label">
+                        Tracking number <span class="text-danger">*</span>
+                    </label>
+                    <input type="text" id="tracking_number" name="tracking_number" maxlength="50" required
+                           value="{{ shipment.get('tracking_number') or '' }}"
+                           placeholder="e.g. DHL0000001042"
+                           class="form-control{% if errors.get('tracking_number') %} is-invalid{% endif %}">
+                    <div class="invalid-feedback">{{ errors.get("tracking_number") or "" }}</div>
+                </div>
+
+                <div class="col-md-6">
+                    <label for="shipping_cost" class="form-label">
+                        Shipping cost (&pound;) <span class="text-danger">*</span>
+                    </label>
+                    <input type="number" id="shipping_cost" name="shipping_cost" min="0" step="0.01" required
+                           value="{{ shipment.get('shipping_cost') if shipment.get('shipping_cost') is not none else '5.99' }}"
+                           class="form-control{% if errors.get('shipping_cost') %} is-invalid{% endif %}">
+                    <div class="invalid-feedback">{{ errors.get("shipping_cost") or "" }}</div>
+                </div>
+
+                <div class="col-md-4">
+                    <label for="shipping_date" class="form-label">
+                        Shipping date <span class="text-danger">*</span>
+                    </label>
+                    <input type="date" id="shipping_date" name="shipping_date" required
+                           value="{{ shipment.get('shipping_date') or default_date }}"
+                           class="form-control{% if errors.get('shipping_date') %} is-invalid{% endif %}">
+                    <div class="invalid-feedback">{{ errors.get("shipping_date") or "" }}</div>
+                </div>
+
+                <div class="col-md-4">
+                    <label for="estimated_delivery" class="form-label">Estimated delivery</label>
+                    <input type="date" id="estimated_delivery" name="estimated_delivery"
+                           value="{{ shipment.get('estimated_delivery') or '' }}"
+                           class="form-control{% if errors.get('estimated_delivery') %} is-invalid{% endif %}">
+                    <div class="invalid-feedback">{{ errors.get("estimated_delivery") or "" }}</div>
+                </div>
+
+                <div class="col-md-4">
+                    <label for="shipment_status" class="form-label">
+                        Shipment status <span class="text-danger">*</span>
+                    </label>
+                    <select id="shipment_status" name="shipment_status" required
+                            class="form-select{% if errors.get('shipment_status') %} is-invalid{% endif %}">
+                        {% set current_status = shipment.get('shipment_status') or 'Preparing' %}
+                        {% for st in statuses %}
+                        <option value="{{ st }}"{% if current_status == st %} selected{% endif %}>{{ st }}</option>
+                        {% endfor %}
+                    </select>
+                    <div class="invalid-feedback">{{ errors.get("shipment_status") or "" }}</div>
+                </div>
+            </div>
+
+            <div class="d-flex justify-content-end gap-2 mt-4">
+                <a href="{{ url_for('shipments.list_shipments') }}" class="btn btn-outline-secondary">Cancel</a>
+                <button type="submit" class="btn btn-primary">
+                    <i class="bi bi-check-lg me-1"></i>{{ "Save changes" if is_edit else "Dispatch shipment" }}
+                </button>
+            </div>
+        </form>
+    </div>
+</div>
+{% endblock %}

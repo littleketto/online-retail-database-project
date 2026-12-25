@@ -1,9 +1,12 @@
 """Shipments module: raw SQL queries and Flask routes for the shipments table."""
+from datetime import date
+from decimal import Decimal, InvalidOperation
 from math import ceil
 
-from flask import Blueprint, render_template, request
+from flask import Blueprint, flash, redirect, render_template, request, url_for
+from psycopg2 import errors
 
-from db import fetch_all, fetch_one
+from db import execute_query, fetch_all, fetch_one
 
 shipments_bp = Blueprint("shipments", __name__, url_prefix="/shipments")
 
@@ -151,6 +154,79 @@ def list_order_options() -> list:
 
 
 # ---------------------------------------------------------------------------
+# Form validation
+# ---------------------------------------------------------------------------
+
+def _parse_iso_date(raw: str):
+    """Parse a YYYY-MM-DD date string, returning None if empty or raising ValueError."""
+    raw = (raw or "").strip()
+    if not raw:
+        return None
+    return date.fromisoformat(raw)
+
+
+def validate_shipment_form(form, exclude_id: int = None):
+    """Clean and validate submitted shipment fields. Returns (data, errors)."""
+    data, form_errors = {}, {}
+
+    order_id = _parse_positive_int(form.get("order_id"), default=0)
+    if order_id <= 0:
+        form_errors["order_id"] = "Please select a valid order."
+    data["order_id"] = order_id
+
+    carrier_name = (form.get("carrier_name") or "").strip()
+    if carrier_name not in CARRIERS:
+        form_errors["carrier_name"] = "Please select a valid carrier."
+    data["carrier_name"] = carrier_name
+
+    tracking_number = (form.get("tracking_number") or "").strip().upper()
+    if not tracking_number:
+        form_errors["tracking_number"] = "Tracking number is required."
+    elif len(tracking_number) > 50:
+        form_errors["tracking_number"] = "Tracking number must be at most 50 characters."
+    elif is_tracking_number_taken(tracking_number, exclude_id=exclude_id):
+        form_errors["tracking_number"] = "Another shipment already uses this tracking number."
+    data["tracking_number"] = tracking_number
+
+    raw_cost = (form.get("shipping_cost") or "").strip()
+    try:
+        shipping_cost = Decimal(raw_cost)
+        if shipping_cost < 0:
+            form_errors["shipping_cost"] = "Shipping cost cannot be negative."
+        else:
+            shipping_cost = shipping_cost.quantize(Decimal("0.01"))
+        data["shipping_cost"] = shipping_cost
+    except (InvalidOperation, ValueError):
+        form_errors["shipping_cost"] = "Enter a valid non-negative shipping cost."
+        data["shipping_cost"] = raw_cost
+
+    shipping_date = None
+    try:
+        shipping_date = _parse_iso_date(form.get("shipping_date"))
+        if shipping_date is None:
+            form_errors["shipping_date"] = "Shipping date is required."
+    except ValueError:
+        form_errors["shipping_date"] = "Enter a valid shipping date (YYYY-MM-DD)."
+    data["shipping_date"] = shipping_date
+
+    estimated_delivery = None
+    try:
+        estimated_delivery = _parse_iso_date(form.get("estimated_delivery"))
+        if shipping_date and estimated_delivery and estimated_delivery < shipping_date:
+            form_errors["estimated_delivery"] = "Estimated delivery cannot be earlier than shipping date."
+    except ValueError:
+        form_errors["estimated_delivery"] = "Enter a valid estimated delivery date (YYYY-MM-DD)."
+    data["estimated_delivery"] = estimated_delivery
+
+    shipment_status = (form.get("shipment_status") or "Preparing").strip()
+    if shipment_status not in SHIPMENT_STATUSES:
+        form_errors["shipment_status"] = "Please select a valid shipment status."
+    data["shipment_status"] = shipment_status
+
+    return data, form_errors
+
+
+# ---------------------------------------------------------------------------
 # Routes
 # ---------------------------------------------------------------------------
 
@@ -204,4 +280,45 @@ def list_shipments():
         page=page,
         total=total,
         total_pages=total_pages,
+    )
+
+
+@shipments_bp.route("/new", methods=["GET", "POST"])
+def create_shipment():
+    """Render and handle the new shipment dispatch form."""
+    orders = list_order_options()
+    default_date = date.today().isoformat()
+
+    if request.method == "POST":
+        data, form_errors = validate_shipment_form(request.form)
+        if not form_errors:
+            try:
+                created = execute_query(INSERT_SHIPMENT_SQL, data, returning=True)
+                flash(
+                    f"Shipment #{created['shipment_id']} ({data['tracking_number']}) dispatched.",
+                    "success",
+                )
+                return redirect(url_for("shipments.list_shipments"))
+            except errors.UniqueViolation:
+                form_errors["tracking_number"] = "Another shipment already uses this tracking number."
+            except errors.ForeignKeyViolation:
+                form_errors["order_id"] = "Selected order no longer exists."
+        return render_template(
+            "shipments/form.html",
+            shipment=request.form,
+            orders=orders,
+            carriers=CARRIERS,
+            statuses=SHIPMENT_STATUSES,
+            default_date=default_date,
+            errors=form_errors,
+        ), 400
+
+    return render_template(
+        "shipments/form.html",
+        shipment={},
+        orders=orders,
+        carriers=CARRIERS,
+        statuses=SHIPMENT_STATUSES,
+        default_date=default_date,
+        errors={},
     )
