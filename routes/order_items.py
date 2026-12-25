@@ -335,3 +335,38 @@ def add_order_item(order_id: int):
     except errors.ForeignKeyViolation:
         flash("Selected product or order no longer exists.", "danger")
     return redirect(url_for("order_items.order_detail_items", order_id=order_id))
+
+
+@order_items_bp.route("/<int:item_id>/edit", methods=["GET", "POST"])
+def edit_order_item(item_id: int):
+    """Update a line item's quantity, price, discount, or notes and recalculate order total."""
+    item = get_order_item(item_id)
+    if item is None:
+        abort(404)
+
+    if request.method == "POST":
+        data, form_errors = validate_order_item_form(request.form, require_product=False)
+        if not form_errors:
+            data["item_id"] = item_id
+            order_id = item["order_id"]
+            with transaction() as cur:
+                cur.execute(UPDATE_ORDER_ITEM_SQL, data)
+                cur.execute(RECALCULATE_ORDER_TOTAL_SQL, (order_id, order_id))
+            flash(
+                f"Line item #{item_id} updated (new line total: £{data['line_total']:.2f}) and order total recalculated.",
+                "success",
+            )
+            return redirect(url_for("order_items.order_detail_items", order_id=order_id))
+        return render_template(
+            "order_items/edit.html",
+            item=item,
+            form_data=request.form,
+            errors=form_errors,
+        ), 400
+
+    return render_template(
+        "order_items/edit.html",
+        item=item,
+        form_data={},
+        errors={},
+    )

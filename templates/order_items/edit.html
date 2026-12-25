@@ -1,0 +1,73 @@
+{% extends "base.html" %}
+
+{% block title %}Edit Item #{{ item.item_id }}{% endblock %}
+
+{% block content %}
+<nav aria-label="breadcrumb">
+    <ol class="breadcrumb small mb-2">
+        <li class="breadcrumb-item"><a href="{{ url_for('orders.list_orders') }}">Orders</a></li>
+        <li class="breadcrumb-item">
+            <a href="{{ url_for('order_items.order_detail_items', order_id=item.order_id) }}">{{ item.invoice_no }}</a>
+        </li>
+        <li class="breadcrumb-item active" aria-current="page">Edit Item #{{ item.item_id }}</li>
+    </ol>
+</nav>
+
+<h1 class="h3 mb-3">Edit Line Item #{{ item.item_id }}</h1>
+
+<div class="card card-shadow">
+    <div class="card-body p-4">
+        <div class="mb-3 pb-3 border-bottom">
+            <div class="small text-muted">Order <strong>{{ item.invoice_no }}</strong> (#{{ item.order_id }})</div>
+            <div class="fw-semibold">{{ item.product_name }} <code class="ms-1">{{ item.stock_code }}</code></div>
+        </div>
+
+        <form method="post" class="needs-validation" novalidate>
+            <div class="row g-3">
+                <div class="col-md-4">
+                    <label for="quantity" class="form-label">
+                        Quantity <span class="text-danger">*</span>
+                    </label>
+                    <input type="number" id="quantity" name="quantity" min="1" step="1" required
+                           value="{{ form_data.get('quantity', item.quantity) }}"
+                           class="form-control{% if errors.get('quantity') %} is-invalid{% endif %}">
+                    <div class="invalid-feedback">{{ errors.get("quantity") or "" }}</div>
+                </div>
+
+                <div class="col-md-4">
+                    <label for="unit_price" class="form-label">
+                        Unit Price (&pound;) <span class="text-danger">*</span>
+                    </label>
+                    <input type="number" id="unit_price" name="unit_price" min="0" step="0.01" required
+                           value="{{ form_data.get('unit_price', '%.2f'|format(item.unit_price)) }}"
+                           class="form-control{% if errors.get('unit_price') %} is-invalid{% endif %}">
+                    <div class="invalid-feedback">{{ errors.get("unit_price") or "" }}</div>
+                </div>
+
+                <div class="col-md-4">
+                    <label for="discount_rate" class="form-label">Discount Rate (0.00–1.00)</label>
+                    <input type="number" id="discount_rate" name="discount_rate" min="0" max="1" step="0.01"
+                           value="{{ form_data.get('discount_rate', '%.2f'|format(item.discount_rate)) }}"
+                           class="form-control{% if errors.get('discount_rate') %} is-invalid{% endif %}">
+                    <div class="invalid-feedback">{{ errors.get("discount_rate") or "" }}</div>
+                </div>
+
+                <div class="col-12">
+                    <label for="item_notes" class="form-label">Item Notes</label>
+                    <textarea id="item_notes" name="item_notes" rows="2" maxlength="500"
+                              class="form-control{% if errors.get('item_notes') %} is-invalid{% endif %}">{{ form_data.get('item_notes', item.item_notes or '') }}</textarea>
+                    <div class="invalid-feedback">{{ errors.get("item_notes") or "" }}</div>
+                </div>
+            </div>
+
+            <div class="d-flex justify-content-end gap-2 mt-4">
+                <a href="{{ url_for('order_items.order_detail_items', order_id=item.order_id) }}"
+                   class="btn btn-outline-secondary">Cancel</a>
+                <button type="submit" class="btn btn-primary">
+                    <i class="bi bi-check-lg me-1"></i>Save &amp; Recalculate Total
+                </button>
+            </div>
+        </form>
+    </div>
+</div>
+{% endblock %}

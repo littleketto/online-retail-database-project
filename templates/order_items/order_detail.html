@@ -75,6 +75,7 @@
                     <th class="text-end">Unit Price</th>
                     <th class="text-end">Discount</th>
                     <th class="text-end">Line Total</th>
+                    <th class="text-end">Actions</th>
                 </tr>
             </thead>
             <tbody>
@@ -91,6 +92,12 @@
                     <td class="text-end text-nowrap">&pound;{{ "{:,.2f}".format(item.unit_price) }}</td>
                     <td class="text-end text-nowrap">{{ "{:.0f}%".format(item.discount_rate * 100) }}</td>
                     <td class="text-end text-nowrap fw-semibold">&pound;{{ "{:,.2f}".format(item.line_total) }}</td>
+                    <td class="text-end text-nowrap">
+                        <a href="{{ url_for('order_items.edit_order_item', item_id=item.item_id) }}"
+                           class="btn btn-sm btn-outline-secondary" title="Edit line item">
+                            <i class="bi bi-pencil"></i><span class="d-none d-lg-inline ms-1">Edit</span>
+                        </a>
+                    </td>
                 </tr>
                 {% endfor %}
             </tbody>
@@ -98,6 +105,7 @@
                 <tr>
                     <th colspan="5" class="text-end">Items Subtotal</th>
                     <th class="text-end text-nowrap">&pound;{{ "{:,.2f}".format(items_subtotal) }}</th>
+                    <th></th>
                 </tr>
             </tfoot>
         </table>
