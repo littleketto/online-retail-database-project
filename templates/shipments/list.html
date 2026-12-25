@@ -1,0 +1,150 @@
+{% extends "base.html" %}
+
+{% block title %}Shipments{% endblock %}
+
+{% block content %}
+<div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
+    <div>
+        <h1 class="h3 mb-0">Shipments</h1>
+        <div class="text-muted small">
+            {{ total }} shipment{{ "" if total == 1 else "s" }}
+            {% if status %} with status <strong>{{ status }}</strong>{% endif %}
+            {% if carrier %} via <strong>{{ carrier }}</strong>{% endif %}
+            {% if search %} matching &ldquo;{{ search }}&rdquo;{% endif %}
+        </div>
+    </div>
+</div>
+
+{# Status filter tabs #}
+<ul class="nav nav-pills flex-wrap gap-1 mb-3">
+    <li class="nav-item">
+        <a class="nav-link py-1 px-3{% if not status %} active{% endif %}"
+           href="{{ url_for('shipments.list_shipments', q=search, carrier=carrier) }}">
+            All <span class="badge text-bg-light ms-1">{{ status_counts.values()|sum }}</span>
+        </a>
+    </li>
+    {% for st in statuses %}
+    <li class="nav-item">
+        <a class="nav-link py-1 px-3{% if status == st %} active{% endif %}"
+           href="{{ url_for('shipments.list_shipments', status=st, q=search, carrier=carrier) }}">
+            {{ st }} <span class="badge text-bg-light ms-1">{{ status_counts.get(st, 0) }}</span>
+        </a>
+    </li>
+    {% endfor %}
+</ul>
+
+{# Search and carrier filter #}
+<form method="get" action="{{ url_for('shipments.list_shipments') }}" class="row g-2 mb-3" role="search">
+    {% if status %}<input type="hidden" name="status" value="{{ status }}">{% endif %}
+    <div class="col-md-7">
+        <div class="input-group">
+            <span class="input-group-text bg-white"><i class="bi bi-search"></i></span>
+            <input type="search" name="q" value="{{ search }}" class="form-control"
+                   placeholder="Search by tracking number, invoice no, customer or country"
+                   aria-label="Search shipments">
+        </div>
+    </div>
+    <div class="col-md-3">
+        <select name="carrier" class="form-select" aria-label="Filter by carrier">
+            <option value="">All carriers</option>
+            {% for c in carriers %}
+            <option value="{{ c }}"{% if c == carrier %} selected{% endif %}>{{ c }}</option>
+            {% endfor %}
+        </select>
+    </div>
+    <div class="col-md-2 d-flex gap-2">
+        <button type="submit" class="btn btn-outline-primary flex-fill">Filter</button>
+        {% if search or status or carrier %}
+        <a href="{{ url_for('shipments.list_shipments') }}" class="btn btn-outline-secondary"
+           title="Clear filters" aria-label="Clear filters"><i class="bi bi-x-lg"></i></a>
+        {% endif %}
+    </div>
+</form>
+
+<div class="card card-shadow">
+    {% if shipments %}
+    <div class="table-responsive">
+        <table class="table table-modern table-hover align-middle mb-0">
+            <thead>
+                <tr>
+                    <th>Tracking #</th>
+                    <th>Order</th>
+                    <th>Customer</th>
+                    <th>Carrier</th>
+                    <th>Shipped</th>
+                    <th>Est. Delivery</th>
+                    <th class="text-end">Cost</th>
+                    <th>Status</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for s in shipments %}
+                <tr>
+                    <td class="text-nowrap"><code>{{ s.tracking_number }}</code></td>
+                    <td class="text-nowrap">
+                        <a href="{{ url_for('orders.order_invoice', order_id=s.order_id) }}" class="text-decoration-none fw-semibold">
+                            {{ s.invoice_no }}
+                        </a>
+                        <div class="text-muted small">Order #{{ s.order_id }}</div>
+                    </td>
+                    <td>
+                        <a href="{{ url_for('customers.customer_detail', customer_id=s.customer_id) }}" class="text-decoration-none">
+                            {{ s.first_name }} {{ s.last_name }}
+                        </a>
+                        <div class="text-muted small">{{ s.country }}</div>
+                    </td>
+                    <td class="text-nowrap"><span class="badge text-bg-light border">{{ s.carrier_name }}</span></td>
+                    <td class="text-nowrap small">{{ s.shipping_date.strftime("%d %b %Y") if s.shipping_date else "—" }}</td>
+                    <td class="text-nowrap small">{{ s.estimated_delivery.strftime("%d %b %Y") if s.estimated_delivery else "—" }}</td>
+                    <td class="text-end text-nowrap">&pound;{{ "{:,.2f}".format(s.shipping_cost) }}</td>
+                    <td class="text-nowrap">
+                        <span class="badge-status badge-status-{{ s.shipment_status|lower|replace(' ', '-') }}">
+                            {{ s.shipment_status }}
+                        </span>
+                    </td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% if total_pages > 1 %}
+    <div class="card-footer bg-white d-flex justify-content-between align-items-center">
+        <span class="text-muted small">Page {{ page }} of {{ total_pages }}</span>
+        <nav aria-label="Shipments pagination">
+            <ul class="pagination pagination-sm mb-0">
+                <li class="page-item{% if page <= 1 %} disabled{% endif %}">
+                    <a class="page-link"
+                       href="{{ url_for('shipments.list_shipments', page=page - 1, q=search, status=status, carrier=carrier) }}">
+                        Previous
+                    </a>
+                </li>
+                {% for p in range(1, total_pages + 1) %}
+                {% if p == 1 or p == total_pages or (p >= page - 2 and p <= page + 2) %}
+                <li class="page-item{% if p == page %} active{% endif %}">
+                    <a class="page-link"
+                       href="{{ url_for('shipments.list_shipments', page=p, q=search, status=status, carrier=carrier) }}">
+                        {{ p }}
+                    </a>
+                </li>
+                {% elif p == page - 3 or p == page + 3 %}
+                <li class="page-item disabled"><span class="page-link">&hellip;</span></li>
+                {% endif %}
+                {% endfor %}
+                <li class="page-item{% if page >= total_pages %} disabled{% endif %}">
+                    <a class="page-link"
+                       href="{{ url_for('shipments.list_shipments', page=page + 1, q=search, status=status, carrier=carrier) }}">
+                        Next
+                    </a>
+                </li>
+            </ul>
+        </nav>
+    </div>
+    {% endif %}
+    {% else %}
+    <div class="empty-state">
+        <i class="bi bi-truck"></i>
+        {% if search or status or carrier %}No shipments match the current filters.{% else %}No shipments yet.{% endif %}
+    </div>
+    {% endif %}
+</div>
+{% endblock %}

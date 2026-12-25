@@ -1,5 +1,7 @@
 """Shipments module: raw SQL queries and Flask routes for the shipments table."""
-from flask import Blueprint
+from math import ceil
+
+from flask import Blueprint, render_template, request
 
 from db import fetch_all, fetch_one
 
@@ -146,3 +148,60 @@ def is_tracking_number_taken(tracking_number: str, exclude_id: int = None) -> bo
 def list_order_options() -> list:
     """Return orders for the shipment dispatch dropdown."""
     return fetch_all(LIST_ORDER_OPTIONS_SQL)
+
+
+# ---------------------------------------------------------------------------
+# Routes
+# ---------------------------------------------------------------------------
+
+PER_PAGE = 20
+
+
+def _parse_positive_int(value: str, default: int = 1) -> int:
+    """Parse a positive integer query parameter, falling back to default."""
+    try:
+        parsed = int((value or "").strip())
+    except ValueError:
+        return default
+    return parsed if parsed > 0 else default
+
+
+@shipments_bp.route("/")
+def list_shipments():
+    """Display paginated shipments with status tabs, carrier filter, and search."""
+    search = (request.args.get("q") or "").strip()
+    status = (request.args.get("status") or "").strip()
+    if status not in SHIPMENT_STATUSES:
+        status = ""
+    carrier = (request.args.get("carrier") or "").strip()
+    if carrier not in CARRIERS:
+        carrier = ""
+    page = _parse_positive_int(request.args.get("page"), default=1)
+
+    total = count_shipments(search=search, status=status, carrier=carrier)
+    total_pages = max(ceil(total / PER_PAGE), 1)
+    page = min(page, total_pages)
+    offset = (page - 1) * PER_PAGE
+
+    shipments = list_shipments_page(
+        search=search,
+        status=status,
+        carrier=carrier,
+        limit=PER_PAGE,
+        offset=offset,
+    )
+    status_counts = shipment_status_counts()
+
+    return render_template(
+        "shipments/list.html",
+        shipments=shipments,
+        carriers=CARRIERS,
+        statuses=SHIPMENT_STATUSES,
+        status_counts=status_counts,
+        search=search,
+        status=status,
+        carrier=carrier,
+        page=page,
+        total=total,
+        total_pages=total_pages,
+    )
