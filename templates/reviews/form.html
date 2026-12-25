@@ -1,0 +1,117 @@
+{% extends "base.html" %}
+
+{% block title %}{{ "Edit review" if review_id is defined else "New review" }}{% endblock %}
+
+{% block content %}
+{% set is_edit = review_id is defined %}
+<nav aria-label="breadcrumb">
+    <ol class="breadcrumb small mb-2">
+        <li class="breadcrumb-item"><a href="{{ url_for('reviews.list_reviews') }}">Reviews</a></li>
+        <li class="breadcrumb-item active" aria-current="page">{{ "Edit #" ~ review_id if is_edit else "New" }}</li>
+    </ol>
+</nav>
+<h1 class="h3 mb-3">{% if is_edit %}Edit review #{{ review_id }}{% else %}Write a product review{% endif %}</h1>
+
+<div class="card card-shadow">
+    <div class="card-body p-4">
+        <form method="post" class="needs-validation" novalidate>
+            <div class="row g-3">
+                <div class="col-md-6">
+                    <label for="product_id" class="form-label">
+                        Product <span class="text-danger">*</span>
+                    </label>
+                    <select id="product_id" name="product_id" required
+                            class="form-select{% if errors.get('product_id') %} is-invalid{% endif %}">
+                        <option value="">Select a product...</option>
+                        {% for prod in products %}
+                        <option value="{{ prod.product_id }}"
+                                {% if (review.get('product_id')|string) == (prod.product_id|string) %}selected{% endif %}>
+                            {{ prod.product_name }} ({{ prod.stock_code }})
+                        </option>
+                        {% endfor %}
+                    </select>
+                    <div class="invalid-feedback">{{ errors.get("product_id") or "" }}</div>
+                </div>
+
+                <div class="col-md-6">
+                    <label for="customer_id" class="form-label">
+                        Customer <span class="text-danger">*</span>
+                    </label>
+                    <select id="customer_id" name="customer_id" required
+                            class="form-select{% if errors.get('customer_id') %} is-invalid{% endif %}">
+                        <option value="">Select a customer...</option>
+                        {% for cust in customers %}
+                        <option value="{{ cust.customer_id }}"
+                                {% if (review.get('customer_id')|string) == (cust.customer_id|string) %}selected{% endif %}>
+                            {{ cust.first_name }} {{ cust.last_name }} (#{{ cust.customer_id }} &middot; {{ cust.country }})
+                        </option>
+                        {% endfor %}
+                    </select>
+                    <div class="invalid-feedback">{{ errors.get("customer_id") or "" }}</div>
+                </div>
+
+                <div class="col-12">
+                    <label class="form-label d-block">
+                        Star rating <span class="text-danger">*</span>
+                    </label>
+                    {% set selected_rating = (review.get('rating')|string) %}
+                    <div class="btn-group flex-wrap" role="group" aria-label="Star rating from 1 to 5">
+                        {% for star in [1, 2, 3, 4, 5] %}
+                        <input type="radio" class="btn-check" name="rating" id="rating-{{ star }}"
+                               value="{{ star }}" autocomplete="off" required
+                               {% if selected_rating == (star|string) %}checked{% endif %}>
+                        <label class="btn btn-outline-warning text-dark" for="rating-{{ star }}">
+                            {% for _ in range(star) %}<i class="bi bi-star-fill text-warning"></i>{% endfor %}
+                            <span class="ms-1 fw-semibold">{{ star }}</span>
+                        </label>
+                        {% endfor %}
+                    </div>
+                    {% if errors.get('rating') %}
+                    <div class="text-danger small mt-1">{{ errors.get('rating') }}</div>
+                    {% endif %}
+                </div>
+
+                <div class="col-12">
+                    <label for="review_title" class="form-label">
+                        Review title <span class="text-danger">*</span>
+                    </label>
+                    <input type="text" id="review_title" name="review_title" maxlength="100" required
+                           value="{{ review.get('review_title') or '' }}"
+                           placeholder="e.g. Great quality and fast delivery"
+                           class="form-control{% if errors.get('review_title') %} is-invalid{% endif %}">
+                    <div class="invalid-feedback">{{ errors.get("review_title") or "" }}</div>
+                </div>
+
+                <div class="col-12">
+                    <label for="review_text" class="form-label">
+                        Review details <span class="text-danger">*</span>
+                    </label>
+                    <textarea id="review_text" name="review_text" rows="4" maxlength="2000" required
+                              placeholder="Share details about the product quality, packaging, and experience..."
+                              class="form-control{% if errors.get('review_text') %} is-invalid{% endif %}">{{ review.get('review_text') or '' }}</textarea>
+                    <div class="invalid-feedback">{{ errors.get("review_text") or "" }}</div>
+                </div>
+
+                <div class="col-12">
+                    {% set approved_checked = review.get('is_approved') in (True, '1', 'true', 'on') %}
+                    <div class="form-check form-switch">
+                        <input class="form-check-input" type="checkbox" role="switch"
+                               id="is_approved" name="is_approved" value="1"
+                               {% if approved_checked %}checked{% endif %}>
+                        <label class="form-check-label" for="is_approved">
+                            Approved (visible in catalog)
+                        </label>
+                    </div>
+                </div>
+            </div>
+
+            <div class="d-flex justify-content-end gap-2 mt-4">
+                <a href="{{ url_for('reviews.list_reviews') }}" class="btn btn-outline-secondary">Cancel</a>
+                <button type="submit" class="btn btn-primary">
+                    <i class="bi bi-check-lg me-1"></i>{{ "Save changes" if is_edit else "Submit review" }}
+                </button>
+            </div>
+        </form>
+    </div>
+</div>
+{% endblock %}

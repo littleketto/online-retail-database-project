@@ -112,7 +112,7 @@
 ## Phase 11: Reviews Module (Owner: Member 4)
 - [x] **63.** `feat(reviews): write raw SQL queries for product reviews with customer joins`
 - [x] **64.** `feat(reviews): implement review list view with star rating visual badges`
-- [ ] **65.** `feat(reviews): build review submission form with 1-5 star radio selection and textarea`
+- [x] **65.** `feat(reviews): build review submission form with 1-5 star radio selection and textarea`
 - [ ] **66.** `feat(reviews): implement review approval toggle route with checkbox control`
 - [ ] **67.** `feat(reviews): implement review deletion endpoint`
 

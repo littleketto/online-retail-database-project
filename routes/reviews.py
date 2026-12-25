@@ -209,6 +209,53 @@ def _parse_optional_int(value: str):
     return parsed if parsed > 0 else None
 
 
+def validate_review_form(form):
+    """Clean and validate submitted review fields. Returns (data, errors)."""
+    data, form_errors = {}, {}
+
+    product_id = _parse_optional_int(form.get("product_id"))
+    if product_id is None:
+        form_errors["product_id"] = "Select a product."
+    elif fetch_one(PRODUCT_EXISTS_SQL, (product_id,)) is None:
+        form_errors["product_id"] = "The selected product does not exist."
+    data["product_id"] = product_id
+
+    customer_id = _parse_optional_int(form.get("customer_id"))
+    if customer_id is None:
+        form_errors["customer_id"] = "Select a customer."
+    elif fetch_one(CUSTOMER_EXISTS_SQL, (customer_id,)) is None:
+        form_errors["customer_id"] = "The selected customer does not exist."
+    data["customer_id"] = customer_id
+
+    raw_rating = (form.get("rating") or "").strip()
+    try:
+        rating = int(raw_rating)
+        if rating not in VALID_RATINGS:
+            form_errors["rating"] = "Select a star rating between 1 and 5."
+        data["rating"] = rating
+    except ValueError:
+        form_errors["rating"] = "Select a star rating between 1 and 5."
+        data["rating"] = None
+
+    review_title = (form.get("review_title") or "").strip()
+    if not review_title:
+        form_errors["review_title"] = "Review title is required."
+    elif len(review_title) > 100:
+        form_errors["review_title"] = "Review title must be at most 100 characters."
+    data["review_title"] = review_title
+
+    review_text = (form.get("review_text") or "").strip()
+    if not review_text:
+        form_errors["review_text"] = "Review text is required."
+    elif len(review_text) > 2000:
+        form_errors["review_text"] = "Review text must be at most 2000 characters."
+    data["review_text"] = review_text
+
+    data["is_approved"] = form.get("is_approved") == "1"
+
+    return data, form_errors
+
+
 @reviews_bp.route("/")
 def list_reviews():
     """Paginated product reviews table with star rating badges and filters."""
@@ -248,4 +295,45 @@ def list_reviews():
         page=page,
         total=total,
         total_pages=total_pages,
+    )
+
+
+@reviews_bp.route("/new", methods=["GET", "POST"])
+def create_review():
+    """Render and handle the new product review submission form."""
+    products = list_product_options()
+    customers = list_customer_options()
+
+    if request.method == "POST":
+        data, form_errors = validate_review_form(request.form)
+        if not form_errors:
+            try:
+                created = execute_query(INSERT_REVIEW_SQL, data, returning=True)
+            except errors.ForeignKeyViolation:
+                flash("Selected product or customer no longer exists.", "danger")
+            else:
+                flash(
+                    f"Review #{created['review_id']} ({data['rating']}/5 stars) submitted.",
+                    "success",
+                )
+                return redirect(url_for("reviews.list_reviews"))
+        return render_template(
+            "reviews/form.html",
+            review=request.form,
+            products=products,
+            customers=customers,
+            errors=form_errors,
+        ), 400
+
+    initial = {
+        "product_id": request.args.get("product_id", type=int),
+        "customer_id": request.args.get("customer_id", type=int),
+        "is_approved": True,
+    }
+    return render_template(
+        "reviews/form.html",
+        review=initial,
+        products=products,
+        customers=customers,
+        errors={},
     )
