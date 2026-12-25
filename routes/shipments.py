@@ -3,7 +3,7 @@ from datetime import date
 from decimal import Decimal, InvalidOperation
 from math import ceil
 
-from flask import Blueprint, flash, redirect, render_template, request, url_for
+from flask import Blueprint, abort, flash, redirect, render_template, request, url_for
 from psycopg2 import errors
 
 from db import execute_query, fetch_all, fetch_one
@@ -316,6 +316,60 @@ def create_shipment():
     return render_template(
         "shipments/form.html",
         shipment={},
+        orders=orders,
+        carriers=CARRIERS,
+        statuses=SHIPMENT_STATUSES,
+        default_date=default_date,
+        errors={},
+    )
+
+
+@shipments_bp.route("/<int:shipment_id>/edit", methods=["GET", "POST"])
+def edit_shipment(shipment_id: int):
+    """Update shipment details, status, and estimated delivery date."""
+    existing = get_shipment(shipment_id)
+    if existing is None:
+        abort(404)
+
+    orders = list_order_options()
+    default_date = date.today().isoformat()
+
+    if request.method == "POST":
+        data, form_errors = validate_shipment_form(request.form, exclude_id=shipment_id)
+        if not form_errors:
+            data["shipment_id"] = shipment_id
+            try:
+                execute_query(UPDATE_SHIPMENT_SQL, data)
+                flash(
+                    f"Shipment #{shipment_id} ({data['tracking_number']}) updated to {data['shipment_status']}.",
+                    "success",
+                )
+                return redirect(url_for("shipments.list_shipments"))
+            except errors.UniqueViolation:
+                form_errors["tracking_number"] = "Another shipment already uses this tracking number."
+            except errors.ForeignKeyViolation:
+                form_errors["order_id"] = "Selected order no longer exists."
+        return render_template(
+            "shipments/form.html",
+            shipment_id=shipment_id,
+            shipment=request.form,
+            orders=orders,
+            carriers=CARRIERS,
+            statuses=SHIPMENT_STATUSES,
+            default_date=default_date,
+            errors=form_errors,
+        ), 400
+
+    shipment_data = dict(existing)
+    if shipment_data.get("shipping_date"):
+        shipment_data["shipping_date"] = shipment_data["shipping_date"].isoformat()
+    if shipment_data.get("estimated_delivery"):
+        shipment_data["estimated_delivery"] = shipment_data["estimated_delivery"].isoformat()
+
+    return render_template(
+        "shipments/form.html",
+        shipment_id=shipment_id,
+        shipment=shipment_data,
         orders=orders,
         carriers=CARRIERS,
         statuses=SHIPMENT_STATUSES,
