@@ -97,6 +97,12 @@
                            class="btn btn-sm btn-outline-secondary" title="Edit line item">
                             <i class="bi bi-pencil"></i><span class="d-none d-lg-inline ms-1">Edit</span>
                         </a>
+                        <button type="button" class="btn btn-sm btn-outline-danger" title="Remove line item"
+                                data-bs-toggle="modal" data-bs-target="#deleteConfirmModal"
+                                data-delete-url="{{ url_for('order_items.delete_order_item', item_id=item.item_id) }}"
+                                data-item-name="line item #{{ item.item_id }} ({{ item.product_name }})">
+                            <i class="bi bi-trash"></i><span class="d-none d-lg-inline ms-1">Remove</span>
+                        </button>
                     </td>
                 </tr>
                 {% endfor %}
@@ -183,6 +189,7 @@
         </div>
     </div>
 </div>
+{% include "partials/_delete_modal.html" %}
 {% endblock %}
 
 {% block extra_scripts %}

@@ -370,3 +370,23 @@ def edit_order_item(item_id: int):
         form_data={},
         errors={},
     )
+
+
+@order_items_bp.route("/<int:item_id>/delete", methods=["POST"])
+def delete_order_item(item_id: int):
+    """Remove a line item from an order and recalculate the order total atomically."""
+    item = get_order_item(item_id)
+    if item is None:
+        flash(f"Line item #{item_id} does not exist.", "warning")
+        return redirect(url_for("order_items.list_order_items"))
+
+    order_id = item["order_id"]
+    with transaction() as cur:
+        cur.execute(DELETE_ORDER_ITEM_SQL, (item_id,))
+        cur.execute(RECALCULATE_ORDER_TOTAL_SQL, (order_id, order_id))
+
+    flash(
+        f"Removed '{item['product_name']}' (item #{item_id}) and recalculated order total.",
+        "success",
+    )
+    return redirect(url_for("order_items.order_detail_items", order_id=order_id))
