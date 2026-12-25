@@ -299,3 +299,37 @@ def edit_supplier(supplier_id: int):
         product_count=supplier["product_count"],
         errors={},
     )
+
+
+@suppliers_bp.route("/<int:supplier_id>/delete", methods=["POST"])
+def delete_supplier(supplier_id: int):
+    """Delete a supplier unless products still reference it (ON DELETE RESTRICT)."""
+    supplier = get_supplier(supplier_id)
+    if supplier is None:
+        flash(f"Supplier #{supplier_id} does not exist.", "warning")
+        return redirect(url_for("suppliers.list_suppliers"))
+
+    product_count = get_supplier_product_count(supplier_id)
+    if product_count:
+        flash(
+            f"Supplier #{supplier_id} ({supplier['company_name']}) supplies "
+            f"{product_count} product{'s' if product_count != 1 else ''} "
+            "and cannot be deleted. Reassign or delete those products first.",
+            "danger",
+        )
+        return redirect(url_for("suppliers.list_suppliers"))
+
+    try:
+        execute_query(DELETE_SUPPLIER_SQL, (supplier_id,))
+    except errors.ForeignKeyViolation:
+        flash(
+            f"Supplier #{supplier_id} ({supplier['company_name']}) is still referenced "
+            "by other records and was not deleted.",
+            "danger",
+        )
+    else:
+        flash(
+            f"Supplier #{supplier_id} ({supplier['company_name']}) was deleted.",
+            "success",
+        )
+    return redirect(url_for("suppliers.list_suppliers"))

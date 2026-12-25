@@ -82,6 +82,12 @@
                            class="btn btn-sm btn-outline-secondary" title="Edit supplier">
                             <i class="bi bi-pencil"></i><span class="d-none d-lg-inline ms-1">Edit</span>
                         </a>
+                        <button type="button" class="btn btn-sm btn-outline-danger" title="Delete supplier"
+                                data-bs-toggle="modal" data-bs-target="#deleteConfirmModal"
+                                data-delete-url="{{ url_for('suppliers.delete_supplier', supplier_id=supplier.supplier_id) }}"
+                                data-item-name="supplier #{{ supplier.supplier_id }} ({{ supplier.company_name }})">
+                            <i class="bi bi-trash"></i><span class="d-none d-lg-inline ms-1">Delete</span>
+                        </button>
                     </td>
                 </tr>
                 {% endfor %}
@@ -95,4 +101,5 @@
     </div>
     {% endif %}
 </div>
+{% include "partials/_delete_modal.html" %}
 {% endblock %}
