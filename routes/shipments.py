@@ -376,3 +376,26 @@ def edit_shipment(shipment_id: int):
         default_date=default_date,
         errors={},
     )
+
+
+@shipments_bp.route("/<int:shipment_id>/delete", methods=["POST"])
+def delete_shipment(shipment_id: int):
+    """Delete a shipment record."""
+    existing = get_shipment(shipment_id)
+    if existing is None:
+        flash(f"Shipment #{shipment_id} does not exist.", "warning")
+        return redirect(url_for("shipments.list_shipments"))
+
+    try:
+        execute_query(DELETE_SHIPMENT_SQL, (shipment_id,))
+    except errors.ForeignKeyViolation:
+        flash(
+            f"Shipment #{shipment_id} ({existing['tracking_number']}) is still referenced and cannot be deleted.",
+            "danger",
+        )
+    else:
+        flash(
+            f"Shipment #{shipment_id} ({existing['tracking_number']}) was deleted.",
+            "success",
+        )
+    return redirect(url_for("shipments.list_shipments"))

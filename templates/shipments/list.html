@@ -111,6 +111,12 @@
                            class="btn btn-sm btn-outline-secondary" title="Edit shipment">
                             <i class="bi bi-pencil"></i><span class="d-none d-lg-inline ms-1">Edit</span>
                         </a>
+                        <button type="button" class="btn btn-sm btn-outline-danger" title="Delete shipment"
+                                data-bs-toggle="modal" data-bs-target="#deleteConfirmModal"
+                                data-delete-url="{{ url_for('shipments.delete_shipment', shipment_id=s.shipment_id) }}"
+                                data-item-name="shipment #{{ s.shipment_id }} ({{ s.tracking_number }})">
+                            <i class="bi bi-trash"></i><span class="d-none d-lg-inline ms-1">Delete</span>
+                        </button>
                     </td>
                 </tr>
                 {% endfor %}
@@ -157,4 +163,5 @@
     </div>
     {% endif %}
 </div>
+{% include "partials/_delete_modal.html" %}
 {% endblock %}
