@@ -139,6 +139,12 @@
                            class="btn btn-sm btn-outline-secondary" title="Edit review">
                             <i class="bi bi-pencil"></i><span class="d-none d-lg-inline ms-1">Edit</span>
                         </a>
+                        <button type="button" class="btn btn-sm btn-outline-danger" title="Delete review"
+                                data-bs-toggle="modal" data-bs-target="#deleteConfirmModal"
+                                data-delete-url="{{ url_for('reviews.delete_review', review_id=review.review_id) }}"
+                                data-item-name="review #{{ review.review_id }} ({{ review.review_title }})">
+                            <i class="bi bi-trash"></i><span class="d-none d-lg-inline ms-1">Delete</span>
+                        </button>
                     </td>
                 </tr>
                 {% endfor %}
@@ -179,4 +185,5 @@
     </div>
 </div>
 {% endif %}
+{% include "partials/_delete_modal.html" %}
 {% endblock %}

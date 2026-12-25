@@ -402,3 +402,16 @@ def toggle_review_approval(review_id: int):
             page=request.form.get("page") or None,
         )
     )
+
+
+@reviews_bp.route("/<int:review_id>/delete", methods=["POST"])
+def delete_review(review_id: int):
+    """Delete a product review."""
+    review = get_review(review_id)
+    if review is None:
+        flash(f"Review #{review_id} does not exist.", "warning")
+        return redirect(url_for("reviews.list_reviews"))
+
+    execute_query(DELETE_REVIEW_SQL, (review_id,))
+    flash(f"Review #{review_id} ({review['review_title']}) was deleted.", "success")
+    return redirect(url_for("reviews.list_reviews"))
