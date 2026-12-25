@@ -1,10 +1,11 @@
 """Order items module: raw SQL queries and Flask routes for the order_items table."""
-from decimal import Decimal, ROUND_HALF_UP
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from math import ceil
 
-from flask import Blueprint, abort, render_template, request
+from flask import Blueprint, abort, flash, redirect, render_template, request, url_for
+from psycopg2 import errors
 
-from db import fetch_all, fetch_one
+from db import fetch_all, fetch_one, transaction
 
 order_items_bp = Blueprint("order_items", __name__, url_prefix="/order_items")
 
@@ -178,6 +179,67 @@ def list_order_options() -> list:
 
 
 # ---------------------------------------------------------------------------
+# Form validation
+# ---------------------------------------------------------------------------
+
+def validate_order_item_form(form, require_product: bool = True):
+    """Clean and validate order item fields. Returns (data, errors)."""
+    data, form_errors = {}, {}
+
+    if require_product:
+        product_id = _parse_optional_int(form.get("product_id"))
+        if product_id is None:
+            form_errors["product_id"] = "Please select a valid product."
+        data["product_id"] = product_id
+
+    raw_qty = (form.get("quantity") or "").strip()
+    try:
+        quantity = int(raw_qty)
+        if quantity <= 0:
+            form_errors["quantity"] = "Quantity must be at least 1."
+        data["quantity"] = quantity
+    except ValueError:
+        form_errors["quantity"] = "Enter a valid positive whole number for quantity."
+        data["quantity"] = raw_qty
+
+    raw_price = (form.get("unit_price") or "").strip()
+    try:
+        unit_price = Decimal(raw_price)
+        if unit_price < 0:
+            form_errors["unit_price"] = "Unit price cannot be negative."
+        else:
+            unit_price = unit_price.quantize(Decimal("0.01"))
+        data["unit_price"] = unit_price
+    except (InvalidOperation, ValueError):
+        form_errors["unit_price"] = "Enter a valid non-negative unit price."
+        data["unit_price"] = raw_price
+
+    raw_discount = (form.get("discount_rate") or "0").strip()
+    try:
+        discount_rate = Decimal(raw_discount)
+        if discount_rate < 0 or discount_rate > Decimal("1.00"):
+            form_errors["discount_rate"] = "Discount rate must be between 0.00 and 1.00."
+        else:
+            discount_rate = discount_rate.quantize(Decimal("0.01"))
+        data["discount_rate"] = discount_rate
+    except (InvalidOperation, ValueError):
+        form_errors["discount_rate"] = "Enter a valid decimal discount rate (e.g. 0.10)."
+        data["discount_rate"] = raw_discount
+
+    item_notes = (form.get("item_notes") or "").strip()
+    if len(item_notes) > 500:
+        form_errors["item_notes"] = "Item notes must be at most 500 characters."
+    data["item_notes"] = item_notes or None
+
+    if not form_errors:
+        data["line_total"] = compute_line_total(
+            data["quantity"], data["unit_price"], data["discount_rate"]
+        )
+
+    return data, form_errors
+
+
+# ---------------------------------------------------------------------------
 # Routes
 # ---------------------------------------------------------------------------
 
@@ -248,3 +310,28 @@ def order_detail_items(order_id: int):
         items_subtotal=items_subtotal,
         total_units=total_units,
     )
+
+
+@order_items_bp.route("/order/<int:order_id>/add", methods=["POST"])
+def add_order_item(order_id: int):
+    """Add a new line item to an order and recalculate the order total atomically."""
+    order = get_order_header(order_id)
+    if order is None:
+        abort(404)
+
+    data, form_errors = validate_order_item_form(request.form, require_product=True)
+    if form_errors:
+        first_error = next(iter(form_errors.values()))
+        flash(f"Could not add item: {first_error}", "danger")
+        return redirect(url_for("order_items.order_detail_items", order_id=order_id))
+
+    data["order_id"] = order_id
+    try:
+        with transaction() as cur:
+            cur.execute(INSERT_ORDER_ITEM_SQL, data)
+            created = cur.fetchone()
+            cur.execute(RECALCULATE_ORDER_TOTAL_SQL, (order_id, order_id))
+        flash(f"Line item #{created['item_id']} added and order total updated.", "success")
+    except errors.ForeignKeyViolation:
+        flash("Selected product or order no longer exists.", "danger")
+    return redirect(url_for("order_items.order_detail_items", order_id=order_id))

@@ -27,6 +27,9 @@
         </div>
     </div>
     <div class="d-flex gap-2">
+        <button type="button" class="btn btn-primary" data-bs-toggle="modal" data-bs-target="#addOrderItemModal">
+            <i class="bi bi-plus-lg me-1"></i>Add Item
+        </button>
         <a href="{{ url_for('orders.order_invoice', order_id=order.order_id) }}" class="btn btn-outline-secondary">
             <i class="bi bi-receipt me-1"></i>View Invoice
         </a>
@@ -106,4 +109,105 @@
     </div>
     {% endif %}
 </div>
+
+{# Add Item Modal with product selector and automatic unit price & subtotal calculation #}
+<div class="modal fade" id="addOrderItemModal" tabindex="-1" aria-labelledby="addOrderItemModalLabel" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-centered">
+        <div class="modal-content">
+            <form method="post" action="{{ url_for('order_items.add_order_item', order_id=order.order_id) }}"
+                  class="needs-validation" novalidate>
+                <div class="modal-header">
+                    <h2 class="modal-title fs-5" id="addOrderItemModalLabel">
+                        <i class="bi bi-plus-circle me-1"></i>Add Item to {{ order.invoice_no }}
+                    </h2>
+                    <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+                </div>
+                <div class="modal-body">
+                    <div class="mb-3">
+                        <label for="add_product_id" class="form-label">Product <span class="text-danger">*</span></label>
+                        <select id="add_product_id" name="product_id" class="form-select" required>
+                            <option value="" data-price="">Select a product...</option>
+                            {% for p in products %}
+                            <option value="{{ p.product_id }}" data-price="{{ '%.2f'|format(p.unit_price) }}">
+                                [{{ p.stock_code }}] {{ p.product_name }} — &pound;{{ "{:,.2f}".format(p.unit_price) }} (Stock: {{ p.stock_quantity }})
+                            </option>
+                            {% endfor %}
+                        </select>
+                        <div class="invalid-feedback">Please select a product.</div>
+                    </div>
+
+                    <div class="row g-3 mb-3">
+                        <div class="col-4">
+                            <label for="add_quantity" class="form-label">Qty <span class="text-danger">*</span></label>
+                            <input type="number" id="add_quantity" name="quantity" class="form-control"
+                                   min="1" step="1" value="1" required>
+                        </div>
+                        <div class="col-4">
+                            <label for="add_unit_price" class="form-label">Unit Price (&pound;) <span class="text-danger">*</span></label>
+                            <input type="number" id="add_unit_price" name="unit_price" class="form-control"
+                                   min="0" step="0.01" required>
+                        </div>
+                        <div class="col-4">
+                            <label for="add_discount_rate" class="form-label">Discount (0–1)</label>
+                            <input type="number" id="add_discount_rate" name="discount_rate" class="form-control"
+                                   min="0" max="1" step="0.01" value="0.00">
+                        </div>
+                    </div>
+
+                    <div class="mb-3">
+                        <label for="add_item_notes" class="form-label">Item Notes</label>
+                        <textarea id="add_item_notes" name="item_notes" class="form-control" rows="2"
+                                  maxlength="500" placeholder="Optional gift wrap or packaging notes"></textarea>
+                    </div>
+
+                    <div class="alert alert-light border d-flex justify-content-between align-items-center mb-0 py-2">
+                        <span class="small text-muted">Estimated Line Total</span>
+                        <strong id="add_line_total_preview">&pound;0.00</strong>
+                    </div>
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
+                    <button type="submit" class="btn btn-primary">
+                        <i class="bi bi-check-lg me-1"></i>Add to Order
+                    </button>
+                </div>
+            </form>
+        </div>
+    </div>
+</div>
+{% endblock %}
+
+{% block extra_scripts %}
+<script>
+(function () {
+    const productSelect = document.getElementById("add_product_id");
+    const qtyInput = document.getElementById("add_quantity");
+    const priceInput = document.getElementById("add_unit_price");
+    const discountInput = document.getElementById("add_discount_rate");
+    const preview = document.getElementById("add_line_total_preview");
+
+    if (!productSelect || !qtyInput || !priceInput || !discountInput || !preview) return;
+
+    function updatePreview() {
+        const qty = parseFloat(qtyInput.value) || 0;
+        const price = parseFloat(priceInput.value) || 0;
+        const discount = Math.min(Math.max(parseFloat(discountInput.value) || 0, 0), 1);
+        const total = Math.max(qty * price * (1 - discount), 0);
+        preview.textContent = "\u00a3" + total.toFixed(2);
+    }
+
+    productSelect.addEventListener("change", function () {
+        const selected = productSelect.options[productSelect.selectedIndex];
+        const price = selected ? selected.getAttribute("data-price") : "";
+        if (price) {
+            priceInput.value = price;
+        }
+        updatePreview();
+    });
+
+    [qtyInput, priceInput, discountInput].forEach(function (el) {
+        el.addEventListener("input", updatePreview);
+    });
+})();
+</script>
 {% endblock %}
