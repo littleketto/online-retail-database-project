@@ -92,7 +92,7 @@
 ---
 
 ## Phase 9: Shipments Module (Owner: Member 3)
-- [ ] **53.** `feat(shipments): write raw SQL queries for shipment tracking linked with orders`
+- [x] **53.** `feat(shipments): write raw SQL queries for shipment tracking linked with orders`
 - [ ] **54.** `feat(shipments): implement shipments list view with delivery status badges`
 - [ ] **55.** `feat(shipments): build shipment dispatch form with carrier selection and tracking no`
 - [ ] **56.** `feat(shipments): implement shipment status updater with estimated delivery date`
