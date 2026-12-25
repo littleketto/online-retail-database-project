@@ -337,3 +337,68 @@ def create_review():
         customers=customers,
         errors={},
     )
+
+
+@reviews_bp.route("/<int:review_id>/edit", methods=["GET", "POST"])
+def edit_review(review_id: int):
+    """Edit an existing product review."""
+    review = get_review(review_id)
+    if review is None:
+        abort(404)
+
+    products = list_product_options()
+    customers = list_customer_options()
+
+    if request.method == "POST":
+        data, form_errors = validate_review_form(request.form)
+        if not form_errors:
+            data["review_id"] = review_id
+            try:
+                execute_query(UPDATE_REVIEW_SQL, data)
+            except errors.ForeignKeyViolation:
+                flash("Selected product or customer no longer exists.", "danger")
+            else:
+                flash(f"Review #{review_id} was updated.", "success")
+                return redirect(url_for("reviews.list_reviews"))
+        return render_template(
+            "reviews/form.html",
+            review=request.form,
+            review_id=review_id,
+            products=products,
+            customers=customers,
+            errors=form_errors,
+        ), 400
+
+    return render_template(
+        "reviews/form.html",
+        review=review,
+        review_id=review_id,
+        products=products,
+        customers=customers,
+        errors={},
+    )
+
+
+@reviews_bp.route("/<int:review_id>/approval", methods=["POST"])
+def toggle_review_approval(review_id: int):
+    """Toggle a review's is_approved flag from the inline checkbox control."""
+    review = get_review(review_id)
+    if review is None:
+        flash(f"Review #{review_id} does not exist.", "warning")
+        return redirect(url_for("reviews.list_reviews"))
+
+    new_approved = request.form.get("is_approved") == "1"
+    execute_query(SET_REVIEW_APPROVAL_SQL, (new_approved, review_id))
+    state_label = "approved" if new_approved else "hidden"
+    flash(f"Review #{review_id} marked as {state_label}.", "success")
+
+    return redirect(
+        url_for(
+            "reviews.list_reviews",
+            q=request.form.get("q") or None,
+            rating=request.form.get("rating") or None,
+            approval=request.form.get("approval") or None,
+            product_id=request.form.get("product_id") or None,
+            page=request.form.get("page") or None,
+        )
+    )
