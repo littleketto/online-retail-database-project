@@ -1,0 +1,176 @@
+"""Order items module: raw SQL queries and Flask routes for the order_items table."""
+from decimal import Decimal, ROUND_HALF_UP
+
+from flask import Blueprint
+
+from db import fetch_all, fetch_one
+
+order_items_bp = Blueprint("order_items", __name__, url_prefix="/order_items")
+
+
+# ---------------------------------------------------------------------------
+# Raw SQL queries
+# ---------------------------------------------------------------------------
+
+ORDER_ITEM_FILTER = (
+    "(%(order_id)s IS NULL OR oi.order_id = %(order_id)s) "
+    "AND (%(search)s = '' "
+    "OR o.invoice_no ILIKE %(pattern)s "
+    "OR p.stock_code ILIKE %(pattern)s "
+    "OR p.product_name ILIKE %(pattern)s "
+    "OR COALESCE(oi.item_notes, '') ILIKE %(pattern)s "
+    "OR (c.first_name || ' ' || c.last_name) ILIKE %(pattern)s)"
+)
+
+COUNT_ORDER_ITEMS_SQL = (
+    "SELECT COUNT(*) AS total "
+    "FROM order_items oi "
+    "JOIN orders o ON o.order_id = oi.order_id "
+    "JOIN products p ON p.product_id = oi.product_id "
+    "JOIN customers c ON c.customer_id = o.customer_id "
+    "WHERE " + ORDER_ITEM_FILTER
+)
+
+LIST_ORDER_ITEMS_SQL = (
+    "SELECT oi.item_id, oi.order_id, oi.product_id, oi.quantity, "
+    "oi.unit_price, oi.discount_rate, oi.line_total, oi.item_notes, "
+    "o.invoice_no, o.order_date, o.order_status, o.total_amount, "
+    "p.stock_code, p.product_name, "
+    "c.customer_id, c.first_name, c.last_name "
+    "FROM order_items oi "
+    "JOIN orders o ON o.order_id = oi.order_id "
+    "JOIN products p ON p.product_id = oi.product_id "
+    "JOIN customers c ON c.customer_id = o.customer_id "
+    "WHERE " + ORDER_ITEM_FILTER + " "
+    "ORDER BY oi.item_id DESC "
+    "LIMIT %(limit)s OFFSET %(offset)s"
+)
+
+LIST_ITEMS_FOR_ORDER_SQL = (
+    "SELECT oi.item_id, oi.order_id, oi.product_id, oi.quantity, "
+    "oi.unit_price, oi.discount_rate, oi.line_total, oi.item_notes, "
+    "p.stock_code, p.product_name, p.stock_quantity "
+    "FROM order_items oi "
+    "JOIN products p ON p.product_id = oi.product_id "
+    "WHERE oi.order_id = %s "
+    "ORDER BY oi.item_id ASC"
+)
+
+GET_ORDER_HEADER_SQL = (
+    "SELECT o.order_id, o.invoice_no, o.order_date, o.order_status, "
+    "o.payment_method, o.shipping_address, o.total_amount, "
+    "c.customer_id, c.first_name, c.last_name, c.email, c.country "
+    "FROM orders o "
+    "JOIN customers c ON c.customer_id = o.customer_id "
+    "WHERE o.order_id = %s"
+)
+
+GET_ORDER_ITEM_SQL = (
+    "SELECT oi.item_id, oi.order_id, oi.product_id, oi.quantity, "
+    "oi.unit_price, oi.discount_rate, oi.line_total, oi.item_notes, "
+    "o.invoice_no, p.stock_code, p.product_name "
+    "FROM order_items oi "
+    "JOIN orders o ON o.order_id = oi.order_id "
+    "JOIN products p ON p.product_id = oi.product_id "
+    "WHERE oi.item_id = %s"
+)
+
+LIST_PRODUCT_OPTIONS_SQL = (
+    "SELECT product_id, stock_code, product_name, unit_price, stock_quantity "
+    "FROM products "
+    "ORDER BY product_name ASC"
+)
+
+LIST_ORDER_OPTIONS_SQL = (
+    "SELECT o.order_id, o.invoice_no, o.order_status, c.first_name, c.last_name "
+    "FROM orders o "
+    "JOIN customers c ON c.customer_id = o.customer_id "
+    "ORDER BY o.order_date DESC, o.order_id DESC "
+    "LIMIT 500"
+)
+
+INSERT_ORDER_ITEM_SQL = (
+    "INSERT INTO order_items "
+    "(order_id, product_id, quantity, unit_price, discount_rate, line_total, item_notes) "
+    "VALUES (%(order_id)s, %(product_id)s, %(quantity)s, %(unit_price)s, "
+    "%(discount_rate)s, %(line_total)s, %(item_notes)s) "
+    "RETURNING item_id"
+)
+
+UPDATE_ORDER_ITEM_SQL = (
+    "UPDATE order_items SET "
+    "quantity = %(quantity)s, unit_price = %(unit_price)s, "
+    "discount_rate = %(discount_rate)s, line_total = %(line_total)s, "
+    "item_notes = %(item_notes)s "
+    "WHERE item_id = %(item_id)s"
+)
+
+DELETE_ORDER_ITEM_SQL = "DELETE FROM order_items WHERE item_id = %s"
+
+RECALCULATE_ORDER_TOTAL_SQL = (
+    "UPDATE orders "
+    "SET total_amount = COALESCE("
+    "    (SELECT ROUND(SUM(line_total), 2) FROM order_items WHERE order_id = %s), "
+    "    0.00"
+    ") "
+    "WHERE order_id = %s"
+)
+
+
+def compute_line_total(quantity: int, unit_price: Decimal, discount_rate: Decimal) -> Decimal:
+    """Calculate line_total = quantity * unit_price * (1 - discount_rate) rounded to 2 decimals."""
+    subtotal = Decimal(quantity) * unit_price * (Decimal("1.00") - discount_rate)
+    return subtotal.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+
+
+def _filter_params(search: str = "", order_id: int = None) -> dict:
+    """Build parameters for ORDER_ITEM_FILTER, escaping LIKE wildcards."""
+    search = (search or "").strip()
+    escaped = search.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return {
+        "search": search,
+        "pattern": f"%{escaped}%",
+        "order_id": order_id,
+    }
+
+
+def count_order_items(search: str = "", order_id: int = None) -> int:
+    """Return how many order_items match the given filters."""
+    return fetch_one(COUNT_ORDER_ITEMS_SQL, _filter_params(search, order_id))["total"]
+
+
+def list_order_items_page(
+    search: str = "",
+    order_id: int = None,
+    limit: int = 20,
+    offset: int = 0,
+) -> list:
+    """Return a page of order items joined with order, product, and customer info."""
+    params = _filter_params(search, order_id)
+    params.update({"limit": limit, "offset": offset})
+    return fetch_all(LIST_ORDER_ITEMS_SQL, params)
+
+
+def list_items_for_order(order_id: int) -> list:
+    """Return all line items belonging to a single order."""
+    return fetch_all(LIST_ITEMS_FOR_ORDER_SQL, (order_id,))
+
+
+def get_order_header(order_id: int):
+    """Return order and customer header details for an order detail page."""
+    return fetch_one(GET_ORDER_HEADER_SQL, (order_id,))
+
+
+def get_order_item(item_id: int):
+    """Return a single order item with order and product details, or None."""
+    return fetch_one(GET_ORDER_ITEM_SQL, (item_id,))
+
+
+def list_product_options() -> list:
+    """Return products with unit_price for selector dropdown and auto-fill."""
+    return fetch_all(LIST_PRODUCT_OPTIONS_SQL)
+
+
+def list_order_options() -> list:
+    """Return recent orders for filtering or adding items."""
+    return fetch_all(LIST_ORDER_OPTIONS_SQL)
