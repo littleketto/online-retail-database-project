@@ -1,0 +1,176 @@
+{% extends "base.html" %}
+
+{% block title %}SQL Views{% endblock %}
+
+{% block content %}
+<div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-4">
+    <div>
+        <h1 class="h3 mb-1">PostgreSQL Analytical Views</h1>
+        <p class="text-muted small mb-0">
+            Live read-only summaries served directly from database views defined in <code>sql/schema.sql</code>.
+        </p>
+    </div>
+    <a href="{{ url_for('dashboard.index') }}" class="btn btn-outline-secondary btn-sm">
+        <i class="bi bi-arrow-left me-1"></i>Back to Dashboard
+    </a>
+</div>
+
+{# View 1: v_customer_lifetime_value #}
+<div class="card card-shadow mb-4">
+    <div class="card-header bg-white d-flex justify-content-between align-items-center">
+        <div>
+            <h2 class="h6 mb-0 fw-semibold"><code>v_customer_lifetime_value</code></h2>
+            <div class="text-muted small">Top 15 customers ranked by non-cancelled order spend and review activity</div>
+        </div>
+        <span class="badge text-bg-light border">{{ customers_ltv|length }} rows</span>
+    </div>
+    <div class="table-responsive">
+        <table class="table table-modern table-hover align-middle mb-0">
+            <thead>
+                <tr>
+                    <th>Customer</th>
+                    <th>Country</th>
+                    <th class="text-end">Completed Orders</th>
+                    <th class="text-end">Avg Order Value</th>
+                    <th class="text-end">Reviews</th>
+                    <th class="text-end">Lifetime Spent</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for c in customers_ltv %}
+                <tr>
+                    <td>
+                        <a href="{{ url_for('customers.customer_detail', customer_id=c.customer_id) }}"
+                           class="fw-semibold text-decoration-none">{{ c.full_name }}</a>
+                    </td>
+                    <td>{{ c.country }}</td>
+                    <td class="text-end">{{ c.completed_order_count }}</td>
+                    <td class="text-end text-nowrap">&pound;{{ "{:,.2f}".format(c.avg_order_value) }}</td>
+                    <td class="text-end">{{ c.review_count }}</td>
+                    <td class="text-end text-nowrap fw-semibold">&pound;{{ "{:,.2f}".format(c.total_spent) }}</td>
+                </tr>
+                {% else %}
+                <tr>
+                    <td colspan="6" class="text-center text-muted py-3">
+                        No data available (ensure <code>sql/schema.sql</code> has been applied).
+                    </td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</div>
+
+{# View 2: v_product_performance #}
+<div class="card card-shadow mb-4">
+    <div class="card-header bg-white d-flex justify-content-between align-items-center">
+        <div>
+            <h2 class="h6 mb-0 fw-semibold"><code>v_product_performance</code></h2>
+            <div class="text-muted small">Top 15 products by sales revenue with stock, category, supplier and approved ratings</div>
+        </div>
+        <span class="badge text-bg-light border">{{ product_perf|length }} rows</span>
+    </div>
+    <div class="table-responsive">
+        <table class="table table-modern table-hover align-middle mb-0">
+            <thead>
+                <tr>
+                    <th>Product</th>
+                    <th>Category</th>
+                    <th>Supplier</th>
+                    <th class="text-end">Units Sold</th>
+                    <th class="text-end">Stock</th>
+                    <th class="text-end">Avg Rating</th>
+                    <th class="text-end">Revenue</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for p in product_perf %}
+                <tr>
+                    <td>
+                        <div class="fw-semibold">{{ p.product_name }}</div>
+                        <div class="text-muted small"><code>{{ p.stock_code }}</code></div>
+                    </td>
+                    <td><span class="badge text-bg-light border">{{ p.category_name }}</span></td>
+                    <td class="small">{{ p.supplier_name }}</td>
+                    <td class="text-end">{{ "{:,}".format(p.units_sold) }}</td>
+                    <td class="text-end">{{ "{:,}".format(p.stock_quantity) }}</td>
+                    <td class="text-end text-nowrap">
+                        {% if p.avg_rating is not none %}
+                        <span class="badge text-bg-warning text-dark">{{ p.avg_rating }} &#9733; ({{ p.review_count }})</span>
+                        {% else %}
+                        <span class="text-muted small">No reviews</span>
+                        {% endif %}
+                    </td>
+                    <td class="text-end text-nowrap fw-semibold">&pound;{{ "{:,.2f}".format(p.total_revenue) }}</td>
+                </tr>
+                {% else %}
+                <tr>
+                    <td colspan="7" class="text-center text-muted py-3">
+                        No data available (ensure <code>sql/schema.sql</code> has been applied).
+                    </td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</div>
+
+{# View 3: v_supplier_overview #}
+<div class="card card-shadow">
+    <div class="card-header bg-white d-flex justify-content-between align-items-center">
+        <div>
+            <h2 class="h6 mb-0 fw-semibold"><code>v_supplier_overview</code></h2>
+            <div class="text-muted small">Supplier inventory valuation, low-stock count and average customer rating</div>
+        </div>
+        <span class="badge text-bg-light border">{{ supplier_overview|length }} rows</span>
+    </div>
+    <div class="table-responsive">
+        <table class="table table-modern table-hover align-middle mb-0">
+            <thead>
+                <tr>
+                    <th>Supplier</th>
+                    <th>Country</th>
+                    <th class="text-end">Lead Time</th>
+                    <th class="text-end">Products</th>
+                    <th class="text-end">Total Stock</th>
+                    <th class="text-end">Low Stock</th>
+                    <th class="text-end">Avg Rating</th>
+                    <th class="text-end">Inventory Value</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for s in supplier_overview %}
+                <tr>
+                    <td class="fw-semibold">{{ s.company_name }}</td>
+                    <td>{{ s.country }}</td>
+                    <td class="text-end">{{ s.lead_time_days }}d</td>
+                    <td class="text-end">{{ s.product_count }}</td>
+                    <td class="text-end">{{ "{:,}".format(s.total_stock_units) }}</td>
+                    <td class="text-end">
+                        {% if s.low_stock_count > 0 %}
+                        <span class="badge text-bg-warning text-dark">{{ s.low_stock_count }}</span>
+                        {% else %}
+                        <span class="text-muted">0</span>
+                        {% endif %}
+                    </td>
+                    <td class="text-end">
+                        {% if s.avg_product_rating is not none %}
+                        {{ s.avg_product_rating }} &#9733;
+                        {% else %}
+                        <span class="text-muted">—</span>
+                        {% endif %}
+                    </td>
+                    <td class="text-end text-nowrap fw-semibold">&pound;{{ "{:,.2f}".format(s.inventory_value) }}</td>
+                </tr>
+                {% else %}
+                <tr>
+                    <td colspan="8" class="text-center text-muted py-3">
+                        No data available (ensure <code>sql/schema.sql</code> has been applied).
+                    </td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</div>
+{% endblock %}

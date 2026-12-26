@@ -1,4 +1,5 @@
 from flask import Blueprint, jsonify, render_template
+from psycopg2 import errors
 
 from db import fetch_all, fetch_one
 
@@ -113,6 +114,81 @@ def _get_kpis() -> dict:
     }
 
 
+def _get_top_customers_from_view(limit: int = 8) -> list:
+    """Query v_customer_lifetime_value for top spending customers."""
+    try:
+        return fetch_all(
+            """
+            SELECT
+                customer_id,
+                full_name,
+                country,
+                completed_order_count,
+                total_spent,
+                avg_order_value,
+                review_count
+            FROM v_customer_lifetime_value
+            WHERE completed_order_count > 0
+            ORDER BY total_spent DESC, completed_order_count DESC
+            LIMIT %s
+            """,
+            (limit,),
+        )
+    except errors.UndefinedTable:
+        return []
+
+
+def _get_product_performance_from_view(limit: int = 12) -> list:
+    """Query v_product_performance for top revenue products with ratings."""
+    try:
+        return fetch_all(
+            """
+            SELECT
+                product_id,
+                stock_code,
+                product_name,
+                category_name,
+                supplier_name,
+                unit_price,
+                stock_quantity,
+                units_sold,
+                total_revenue,
+                order_count,
+                review_count,
+                avg_rating
+            FROM v_product_performance
+            ORDER BY total_revenue DESC, units_sold DESC
+            LIMIT %s
+            """,
+            (limit,),
+        )
+    except errors.UndefinedTable:
+        return []
+
+
+def _get_supplier_overview_from_view() -> list:
+    """Query v_supplier_overview for supplier inventory value and ratings."""
+    try:
+        return fetch_all(
+            """
+            SELECT
+                supplier_id,
+                company_name,
+                country,
+                lead_time_days,
+                product_count,
+                total_stock_units,
+                inventory_value,
+                low_stock_count,
+                avg_product_rating
+            FROM v_supplier_overview
+            ORDER BY inventory_value DESC, company_name ASC
+            """
+        )
+    except errors.UndefinedTable:
+        return []
+
+
 @dashboard_bp.route("/")
 def index():
     """Render the executive dashboard with KPI cards and recent orders."""
@@ -143,6 +219,7 @@ def index():
     monthly_sales = _get_monthly_sales()
     top_products = _get_top_products()
     low_stock_products, low_stock_count = _get_low_stock_products()
+    top_customers_ltv = _get_top_customers_from_view(limit=5)
 
     return render_template(
         "dashboard/index.html",
@@ -154,6 +231,21 @@ def index():
         low_stock_products=low_stock_products,
         low_stock_count=low_stock_count,
         low_stock_threshold=LOW_STOCK_THRESHOLD,
+        top_customers_ltv=top_customers_ltv,
+    )
+
+
+@dashboard_bp.route("/views")
+def sql_views_summary():
+    """Display live results from PostgreSQL analytical SQL views."""
+    customers_ltv = _get_top_customers_from_view(limit=15)
+    product_perf = _get_product_performance_from_view(limit=15)
+    supplier_overview = _get_supplier_overview_from_view()
+    return render_template(
+        "dashboard/views.html",
+        customers_ltv=customers_ltv,
+        product_perf=product_perf,
+        supplier_overview=supplier_overview,
     )
 
 

@@ -192,6 +192,51 @@
         </div>
     </div>
 </div>
+
+{% if top_customers_ltv %}
+<div class="card shadow-sm border-0 mt-4">
+    <div class="card-header bg-white d-flex flex-wrap justify-content-between align-items-center gap-2">
+        <div>
+            <h2 class="h6 mb-0 fw-semibold">
+                <i class="bi bi-trophy me-1 text-warning"></i>Top Customers by Lifetime Value
+            </h2>
+            <div class="text-muted small">Powered by PostgreSQL View <code>v_customer_lifetime_value</code></div>
+        </div>
+        <a href="{{ url_for('dashboard.sql_views_summary') }}" class="btn btn-sm btn-outline-primary">
+            <i class="bi bi-table me-1"></i>Explore All SQL Views
+        </a>
+    </div>
+    <div class="table-responsive">
+        <table class="table table-hover align-middle mb-0">
+            <thead class="table-light">
+                <tr>
+                    <th>Customer</th>
+                    <th>Country</th>
+                    <th class="text-end">Orders</th>
+                    <th class="text-end">Avg Order</th>
+                    <th class="text-end">Reviews</th>
+                    <th class="text-end">Total Spent</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for c in top_customers_ltv %}
+                <tr>
+                    <td>
+                        <a href="{{ url_for('customers.customer_detail', customer_id=c.customer_id) }}"
+                           class="fw-semibold text-decoration-none">{{ c.full_name }}</a>
+                    </td>
+                    <td>{{ c.country }}</td>
+                    <td class="text-end">{{ c.completed_order_count }}</td>
+                    <td class="text-end text-nowrap">&pound;{{ "{:,.2f}".format(c.avg_order_value) }}</td>
+                    <td class="text-end">{{ c.review_count }}</td>
+                    <td class="text-end text-nowrap fw-semibold">&pound;{{ "{:,.2f}".format(c.total_spent) }}</td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</div>
+{% endif %}
 {% endblock %}
 
 {% block extra_scripts %}
