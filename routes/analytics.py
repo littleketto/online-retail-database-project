@@ -1,5 +1,5 @@
 """Advanced SQL analytics module: Window Functions, CTEs, HAVING, and Subqueries."""
-from flask import Blueprint
+from flask import Blueprint, render_template, request
 
 from db import fetch_all
 
@@ -152,3 +152,37 @@ def get_category_performance(min_orders: int = 1) -> list:
 def get_above_average_products(limit: int = 12) -> list:
     """Return products whose total revenue exceeds the catalog average."""
     return fetch_all(ABOVE_AVG_PRODUCTS_SUBQUERY_SQL, (limit,))
+
+
+# ---------------------------------------------------------------------------
+# Routes
+# ---------------------------------------------------------------------------
+
+@analytics_bp.route("/")
+def analytics_index():
+    """Render live results from non-trivial PostgreSQL analytical queries."""
+    raw_min = (request.args.get("min_orders") or "1").strip()
+    try:
+        min_orders = max(int(raw_min), 1)
+    except ValueError:
+        min_orders = 1
+
+    top_customers = get_top_customers_ranked(limit=10)
+    monthly_cumulative = get_monthly_cumulative_revenue()
+    category_performance = get_category_performance(min_orders=min_orders)
+    above_avg_products = get_above_average_products(limit=12)
+
+    return render_template(
+        "analytics/index.html",
+        min_orders=min_orders,
+        top_customers=top_customers,
+        monthly_cumulative=monthly_cumulative,
+        category_performance=category_performance,
+        above_avg_products=above_avg_products,
+        sql_snippets={
+            "customers": TOP_CUSTOMERS_RANKED_SQL.strip(),
+            "monthly": MONTHLY_CUMULATIVE_REVENUE_SQL.strip(),
+            "categories": CATEGORY_PERFORMANCE_HAVING_SQL.strip(),
+            "products": ABOVE_AVG_PRODUCTS_SUBQUERY_SQL.strip(),
+        },
+    )
