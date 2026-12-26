@@ -17,7 +17,7 @@ import psycopg2
 from psycopg2 import errors
 from werkzeug.security import check_password_hash, generate_password_hash
 
-from db import execute_query, fetch_one
+from db import execute_query, fetch_all, fetch_one
 
 auth_bp = Blueprint("auth", __name__)
 
@@ -51,6 +51,17 @@ INSERT_USER_SQL = (
 UPDATE_USER_PASSWORD_SQL = (
     "UPDATE users SET password_hash = %s WHERE user_id = %s"
 )
+
+LIST_USERS_SQL = (
+    "SELECT user_id, username, email, role, created_at "
+    "FROM users ORDER BY CASE role WHEN 'admin' THEN 1 WHEN 'staff' THEN 2 ELSE 3 END, username ASC"
+)
+
+UPDATE_USER_ROLE_SQL = "UPDATE users SET role = %s WHERE user_id = %s"
+
+DELETE_USER_SQL = "DELETE FROM users WHERE user_id = %s"
+
+COUNT_ADMINS_SQL = "SELECT COUNT(*) AS total FROM users WHERE role = 'admin'"
 
 
 def _is_safe_redirect_url(target: str) -> bool:
@@ -335,6 +346,65 @@ def profile():
         return render_template("auth/profile.html", user=user, errors=form_errors), 400
 
     return render_template("auth/profile.html", user=user, errors=form_errors)
+
+
+@auth_bp.route("/users")
+@role_required("admin")
+def manage_users():
+    """Admin-only user management directory for viewing accounts and assigning roles."""
+    users = fetch_all(LIST_USERS_SQL)
+    return render_template("auth/users.html", users=users, roles=VALID_ROLES)
+
+
+@auth_bp.route("/users/<int:user_id>/role", methods=["POST"])
+@role_required("admin")
+def update_user_role(user_id: int):
+    """Update a user's RBAC role while preventing demotion of the last admin."""
+    new_role = (request.form.get("role") or "").strip().lower()
+    if new_role not in VALID_ROLES:
+        flash("Select a valid role (admin, staff, or viewer).", "danger")
+        return redirect(url_for("auth.manage_users"))
+
+    target = fetch_one(GET_USER_BY_ID_SQL, (user_id,))
+    if target is None:
+        flash(f"User #{user_id} does not exist.", "warning")
+        return redirect(url_for("auth.manage_users"))
+
+    if target["role"] == "admin" and new_role != "admin":
+        admin_count = fetch_one(COUNT_ADMINS_SQL)["total"]
+        if admin_count <= 1:
+            flash("Cannot demote the last remaining administrator account.", "danger")
+            return redirect(url_for("auth.manage_users"))
+
+    execute_query(UPDATE_USER_ROLE_SQL, (new_role, user_id))
+    if session.get("user_id") == user_id:
+        session["user_role"] = new_role
+    flash(f"Updated '{target['username']}' role to {new_role.upper()}.", "success")
+    return redirect(url_for("auth.manage_users"))
+
+
+@auth_bp.route("/users/<int:user_id>/delete", methods=["POST"])
+@role_required("admin")
+def delete_user(user_id: int):
+    """Delete a user account while protecting self and the last remaining admin."""
+    target = fetch_one(GET_USER_BY_ID_SQL, (user_id,))
+    if target is None:
+        flash(f"User #{user_id} does not exist.", "warning")
+        return redirect(url_for("auth.manage_users"))
+
+    if session.get("user_id") == user_id:
+        flash("You cannot delete your own currently logged-in account.", "danger")
+        return redirect(url_for("auth.manage_users"))
+
+    if target["role"] == "admin":
+        admin_count = fetch_one(COUNT_ADMINS_SQL)["total"]
+        if admin_count <= 1:
+            flash("Cannot delete the last remaining administrator account.", "danger")
+            return redirect(url_for("auth.manage_users"))
+
+    execute_query(DELETE_USER_SQL, (user_id,))
+    flash(f"User '{target['username']}' (#{user_id}) was deleted.", "success")
+    return redirect(url_for("auth.manage_users"))
 
 
 @auth_bp.route("/logout", methods=["POST", "GET"])
