@@ -643,6 +643,71 @@ def generate_review_seed(purchases: list, review_ratio: float = 0.3, seed: int =
     return statements
 
 
+def generate_payment_seed(orders: list, seed: int = RANDOM_SEED) -> list:
+    """
+    Return (query, params) pairs that insert one idempotent payment per order.
+
+    Args:
+        orders: Rows with order_id, customer_id, order_date, order_status,
+                total_amount, and the customer's country.
+    """
+    rng = random.Random(seed)
+    query = (
+        "INSERT INTO payments "
+        "(order_id, customer_id, transaction_ref, payment_date, amount, currency, payment_status, notes) "
+        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s) "
+        "ON CONFLICT (transaction_ref) DO NOTHING"
+    )
+
+    euro_countries = {
+        "Germany", "France", "EIRE", "Netherlands", "Spain", "Belgium",
+        "Portugal", "Italy", "Finland", "Austria",
+    }
+
+    statements = []
+    for order in orders:
+        order_id = order["order_id"]
+        customer_id = order["customer_id"]
+        order_status = order["order_status"]
+        country = order.get("country") or "United Kingdom"
+
+        if country == "USA":
+            currency = "USD"
+        elif country in euro_countries:
+            currency = "EUR"
+        else:
+            currency = "GBP"
+
+        if order_status == "Pending":
+            payment_status = "Pending"
+        elif order_status == "Cancelled":
+            payment_status = "Refunded" if rng.random() < 0.7 else "Failed"
+        else:
+            payment_status = "Refunded" if rng.random() < 0.03 else "Completed"
+
+        transaction_ref = f"TXN-{order_id:08d}"
+        payment_date = order["order_date"] + timedelta(minutes=rng.randint(1, 45))
+        amount = round(float(order.get("total_amount") or 0.0), 2)
+        notes = f"Auto-seeded payment for order #{order_id} ({payment_status})"
+
+        statements.append(
+            (
+                query,
+                (
+                    order_id,
+                    customer_id,
+                    transaction_ref,
+                    payment_date,
+                    amount,
+                    currency,
+                    payment_status,
+                    notes,
+                ),
+            )
+        )
+    return statements
+
+
 def run_seed_statements(statements: list) -> int:
     """Execute (query, params) pairs inside a single transaction and return how many ran."""
     with transaction() as cur:
@@ -683,11 +748,12 @@ if __name__ == "__main__":
     print(f"Seeded {order_count} orders and {item_count} order items.")
 
     order_rows = fetch_all(
-        "SELECT o.order_id, o.order_date, o.order_status, c.country "
+        "SELECT o.order_id, o.customer_id, o.order_date, o.order_status, o.total_amount, c.country "
         "FROM orders o JOIN customers c ON c.customer_id = o.customer_id "
         "ORDER BY o.order_id"
     )
     run_seed_statements(generate_shipment_seed(order_rows))
+    run_seed_statements(generate_payment_seed(order_rows))
 
     purchase_rows = fetch_all(
         "SELECT o.customer_id, oi.product_id, o.order_date "
@@ -698,4 +764,5 @@ if __name__ == "__main__":
     run_seed_statements(generate_review_seed(purchase_rows))
     shipment_count = fetch_one("SELECT COUNT(*) AS n FROM shipments")["n"]
     review_count = fetch_one("SELECT COUNT(*) AS n FROM reviews")["n"]
-    print(f"Seeded {shipment_count} shipments and {review_count} reviews.")
+    payment_count = fetch_one("SELECT COUNT(*) AS n FROM payments")["n"]
+    print(f"Seeded {shipment_count} shipments, {review_count} reviews, and {payment_count} payments.")

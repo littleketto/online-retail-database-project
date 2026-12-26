@@ -105,6 +105,22 @@ CREATE TABLE IF NOT EXISTS reviews (
     is_approved   BOOLEAN      NOT NULL DEFAULT TRUE
 );
 
+-- Member 5 (ulue23): payments
+
+CREATE TABLE IF NOT EXISTS payments (
+    payment_id      SERIAL PRIMARY KEY,
+    order_id        INTEGER        NOT NULL REFERENCES orders(order_id) ON DELETE CASCADE,
+    customer_id     INTEGER        NOT NULL REFERENCES customers(customer_id) ON DELETE RESTRICT,
+    transaction_ref VARCHAR(60)    NOT NULL UNIQUE,
+    payment_date    TIMESTAMP      NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    amount          NUMERIC(10, 2) NOT NULL CHECK (amount >= 0),
+    currency        VARCHAR(10)    NOT NULL DEFAULT 'GBP'
+                    CHECK (currency IN ('GBP', 'EUR', 'USD')),
+    payment_status  VARCHAR(20)    NOT NULL DEFAULT 'Completed'
+                    CHECK (payment_status IN ('Pending', 'Completed', 'Failed', 'Refunded')),
+    notes           TEXT
+);
+
 -- Extra Table: audit_logs
 
 CREATE TABLE IF NOT EXISTS audit_logs (
@@ -137,6 +153,11 @@ CREATE INDEX IF NOT EXISTS idx_shipments_status        ON shipments (shipment_st
 
 CREATE INDEX IF NOT EXISTS idx_reviews_product_id      ON reviews (product_id);
 CREATE INDEX IF NOT EXISTS idx_reviews_customer_id     ON reviews (customer_id);
+
+CREATE INDEX IF NOT EXISTS idx_payments_order_id       ON payments (order_id);
+CREATE INDEX IF NOT EXISTS idx_payments_customer_id    ON payments (customer_id);
+CREATE INDEX IF NOT EXISTS idx_payments_status         ON payments (payment_status);
+CREATE INDEX IF NOT EXISTS idx_payments_date           ON payments (payment_date);
 
 CREATE INDEX IF NOT EXISTS idx_audit_logs_table_name   ON audit_logs (table_name);
 CREATE INDEX IF NOT EXISTS idx_audit_logs_changed_at   ON audit_logs (changed_at);
