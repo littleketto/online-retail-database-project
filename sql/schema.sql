@@ -176,3 +176,115 @@ CREATE INDEX IF NOT EXISTS idx_audit_logs_table_name   ON audit_logs (table_name
 CREATE INDEX IF NOT EXISTS idx_audit_logs_changed_at   ON audit_logs (changed_at);
 
 CREATE INDEX IF NOT EXISTS idx_product_images_product_id ON product_images (product_id);
+
+-- =========================================================
+-- Analytical SQL Views (Pre-aggregated to prevent join fan-out)
+-- =========================================================
+
+CREATE OR REPLACE VIEW v_customer_lifetime_value AS
+SELECT
+    c.customer_id,
+    c.first_name || ' ' || c.last_name AS full_name,
+    c.email,
+    c.city,
+    c.country,
+    c.registration_date,
+    COALESCE(o.order_count, 0) AS order_count,
+    COALESCE(o.completed_order_count, 0) AS completed_order_count,
+    COALESCE(o.total_spent, 0.00)::NUMERIC(12, 2) AS total_spent,
+    COALESCE(o.avg_order_value, 0.00)::NUMERIC(10, 2) AS avg_order_value,
+    o.first_order_date,
+    o.last_order_date,
+    COALESCE(r.review_count, 0) AS review_count
+FROM customers c
+LEFT JOIN (
+    SELECT
+        customer_id,
+        COUNT(*) AS order_count,
+        COUNT(*) FILTER (WHERE order_status <> 'Cancelled') AS completed_order_count,
+        COALESCE(SUM(total_amount) FILTER (WHERE order_status <> 'Cancelled'), 0.00) AS total_spent,
+        COALESCE(AVG(total_amount) FILTER (WHERE order_status <> 'Cancelled'), 0.00) AS avg_order_value,
+        MIN(order_date) AS first_order_date,
+        MAX(order_date) AS last_order_date
+    FROM orders
+    GROUP BY customer_id
+) o ON o.customer_id = c.customer_id
+LEFT JOIN (
+    SELECT
+        customer_id,
+        COUNT(*) AS review_count
+    FROM reviews
+    GROUP BY customer_id
+) r ON r.customer_id = c.customer_id;
+
+CREATE OR REPLACE VIEW v_product_performance AS
+SELECT
+    p.product_id,
+    p.stock_code,
+    p.product_name,
+    c.category_name,
+    c.department,
+    s.company_name AS supplier_name,
+    p.unit_price,
+    p.stock_quantity,
+    COALESCE(sales.units_sold, 0) AS units_sold,
+    COALESCE(sales.total_revenue, 0.00)::NUMERIC(12, 2) AS total_revenue,
+    COALESCE(sales.order_count, 0) AS order_count,
+    COALESCE(rev.review_count, 0) AS review_count,
+    rev.avg_rating
+FROM products p
+JOIN categories c ON c.category_id = p.category_id
+JOIN suppliers s ON s.supplier_id = p.supplier_id
+LEFT JOIN (
+    SELECT
+        oi.product_id,
+        SUM(oi.quantity) AS units_sold,
+        SUM(oi.line_total) AS total_revenue,
+        COUNT(DISTINCT oi.order_id) AS order_count
+    FROM order_items oi
+    JOIN orders o ON o.order_id = oi.order_id
+    WHERE o.order_status <> 'Cancelled'
+    GROUP BY oi.product_id
+) sales ON sales.product_id = p.product_id
+LEFT JOIN (
+    SELECT
+        product_id,
+        COUNT(*) AS review_count,
+        ROUND(AVG(rating)::NUMERIC, 2) AS avg_rating
+    FROM reviews
+    WHERE is_approved = TRUE
+    GROUP BY product_id
+) rev ON rev.product_id = p.product_id;
+
+CREATE OR REPLACE VIEW v_supplier_overview AS
+SELECT
+    s.supplier_id,
+    s.company_name,
+    s.contact_name,
+    s.country,
+    s.lead_time_days,
+    COALESCE(inv.product_count, 0) AS product_count,
+    COALESCE(inv.total_stock_units, 0) AS total_stock_units,
+    COALESCE(inv.inventory_value, 0.00)::NUMERIC(12, 2) AS inventory_value,
+    COALESCE(inv.low_stock_count, 0) AS low_stock_count,
+    rev.avg_product_rating
+FROM suppliers s
+LEFT JOIN (
+    SELECT
+        supplier_id,
+        COUNT(*) AS product_count,
+        COALESCE(SUM(stock_quantity), 0) AS total_stock_units,
+        COALESCE(SUM(unit_price * stock_quantity), 0.00) AS inventory_value,
+        COUNT(*) FILTER (WHERE stock_quantity <= 10) AS low_stock_count
+    FROM products
+    GROUP BY supplier_id
+) inv ON inv.supplier_id = s.supplier_id
+LEFT JOIN (
+    SELECT
+        p.supplier_id,
+        ROUND(AVG(r.rating)::NUMERIC, 2) AS avg_product_rating
+    FROM products p
+    JOIN reviews r ON r.product_id = p.product_id
+    WHERE r.is_approved = TRUE
+    GROUP BY p.supplier_id
+) rev ON rev.supplier_id = s.supplier_id;
