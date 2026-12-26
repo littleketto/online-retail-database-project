@@ -40,8 +40,9 @@
                 <li class="nav-item d-flex align-items-center ms-xl-2">
                     <a href="{{ url_for('auth.profile') }}"
                        class="badge text-bg-secondary text-decoration-none me-2"
-                       title="View profile & change password">
+                       title="View profile &amp; change password">
                         <i class="bi bi-person-check me-1"></i>{{ session.get("admin_username", "admin") }}
+                        <span class="opacity-75 text-uppercase ms-1">({{ current_user_role or "admin" }})</span>
                     </a>
                     <form method="post" action="{{ url_for('auth.logout') }}" class="d-inline">
                         <button type="submit" class="btn btn-outline-light btn-sm text-nowrap">

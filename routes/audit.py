@@ -1,6 +1,7 @@
 from flask import Blueprint, render_template, request
 
 from db import fetch_all
+from routes.auth import role_required
 
 audit_bp = Blueprint("audit", __name__, url_prefix="/audit")
 
@@ -8,6 +9,7 @@ ALLOWED_OPERATIONS = ("INSERT", "UPDATE", "DELETE")
 
 
 @audit_bp.route("/")
+@role_required("admin")
 def list_audit_logs():
     """Display recent audit_logs entries with optional table and operation filters."""
     table_filter = (request.args.get("table_name") or "").strip().lower()
