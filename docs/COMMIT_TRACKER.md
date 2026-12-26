@@ -125,5 +125,5 @@
 - [x] **71.** `feat(dashboard): build executive dashboard with total revenue, order count and KPI cards`
 - [x] **72.** `feat(analytics): add Chart.js charts for monthly sales trends and top selling products`
 - [x] **73.** `feat(alerts): add low-stock warning alert banner in dashboard`
-- [ ] **74.** `test: add verification script to validate all 8 CRUD endpoints and SQL safety`
+- [x] **74.** `test: add verification script to validate all 8 CRUD endpoints and SQL safety`
 - [ ] **75.** `docs: finalize project report and evaluation worksheet`
