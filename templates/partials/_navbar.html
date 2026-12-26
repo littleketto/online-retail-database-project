@@ -30,7 +30,12 @@
                     </a>
                 </li>
                 {% endfor %}
-                <li class="nav-item d-flex align-items-center ms-xl-2 mt-2 mt-xl-0">
+                <li class="nav-item d-flex align-items-center gap-1 ms-xl-2 mt-2 mt-xl-0">
+                    <a href="{{ url_for('search.global_search') }}"
+                       class="btn btn-outline-light btn-sm text-nowrap{% if request.path.startswith('/search') %} active{% endif %}"
+                       title="Global Search across all tables" aria-label="Global Search">
+                        <i class="bi bi-search"></i>
+                    </a>
                     <button type="button" id="themeToggle" class="btn btn-outline-light btn-sm text-nowrap"
                             title="Switch to dark mode" aria-label="Toggle dark or light theme" aria-pressed="false">
                         <i class="bi bi-moon-stars-fill" data-theme-icon></i>
