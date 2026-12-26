@@ -26,6 +26,7 @@ MAIN_ENTITIES = (
     "shipments",
     "order_items",
     "reviews",
+    "payments",
 )
 
 EXTRA_BLUEPRINTS = ("auth", "audit", "export", "dashboard")

@@ -403,3 +403,27 @@ def edit_payment(payment_id: int):
         statuses=PAYMENT_STATUSES,
         errors={},
     )
+
+
+@payments_bp.route("/<int:payment_id>/delete", methods=["POST"])
+@login_required
+def delete_payment(payment_id: int):
+    """Delete a payment record."""
+    existing = get_payment(payment_id)
+    if existing is None:
+        flash(f"Payment #{payment_id} does not exist.", "warning")
+        return redirect(url_for("payments.list_payments"))
+
+    try:
+        execute_query(DELETE_PAYMENT_SQL, (payment_id,))
+    except errors.ForeignKeyViolation:
+        flash(
+            f"Payment #{payment_id} ({existing['transaction_ref']}) is still referenced and cannot be deleted.",
+            "danger",
+        )
+    else:
+        flash(
+            f"Payment #{payment_id} ({existing['transaction_ref']}) was deleted.",
+            "success",
+        )
+    return redirect(url_for("payments.list_payments"))
