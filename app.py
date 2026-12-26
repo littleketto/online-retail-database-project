@@ -13,6 +13,7 @@ def register_blueprints(app: Flask) -> None:
     # customers, orders, categories, products, suppliers,
     # shipments, order_items, reviews, dashboard
     blueprint_specs = (
+        ("routes.auth", "auth_bp"),
         ("routes.dashboard", "dashboard_bp"),
         ("routes.customers", "customers_bp"),
         ("routes.orders", "orders_bp"),

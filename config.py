@@ -13,6 +13,10 @@ class Config:
     SECRET_KEY = os.getenv("FLASK_SECRET_KEY", "dev-retail-secret-key")
     DEBUG = os.getenv("FLASK_DEBUG", "True").lower() in ("true", "1", "yes")
 
+    # Admin Authentication Settings
+    ADMIN_USERNAME = os.getenv("ADMIN_USERNAME", "admin")
+    ADMIN_PASSWORD = os.getenv("ADMIN_PASSWORD", "admin123")
+
     # PostgreSQL Connection Settings
     DB_HOST = os.getenv("POSTGRES_HOST", "localhost")
     DB_PORT = int(os.getenv("POSTGRES_PORT", "5432"))
