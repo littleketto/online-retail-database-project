@@ -24,6 +24,8 @@ auth_bp = Blueprint("auth", __name__)
 USERNAME_RE = re.compile(r"^[A-Za-z0-9_.-]{3,50}$")
 EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 MIN_PASSWORD_LEN = 6
+VALID_ROLES = ("admin", "staff", "viewer")
+PUBLIC_AUTH_ENDPOINTS = {"auth.login", "auth.logout", "auth.register", "auth.profile"}
 
 
 # ---------------------------------------------------------------------------
@@ -100,6 +102,82 @@ def login_required(view_func):
         return view_func(*args, **kwargs)
 
     return wrapped_view
+
+
+def role_required(*allowed_roles):
+    """Require an active user session whose role is in allowed_roles (else HTTP 403)."""
+
+    def decorator(view_func):
+        @wraps(view_func)
+        def wrapped_view(*args, **kwargs):
+            if not session.get("admin_logged_in"):
+                flash("Please log in to access that page.", "warning")
+                return redirect(url_for("auth.login", next=request.full_path.rstrip("?")))
+            current_role = session.get("user_role", "viewer")
+            if current_role not in allowed_roles:
+                roles_label = ", ".join(allowed_roles)
+                return (
+                    render_template(
+                        "auth/forbidden.html",
+                        message=(
+                            f"This action requires one of the following roles: {roles_label}. "
+                            f"Your current role is '{current_role}'."
+                        ),
+                    ),
+                    403,
+                )
+            return view_func(*args, **kwargs)
+
+        return wrapped_view
+
+    return decorator
+
+
+@auth_bp.app_context_processor
+def inject_role_helpers():
+    """Expose current_user_role and has_role(*roles) to all Jinja2 templates."""
+    current_role = session.get("user_role") if session.get("admin_logged_in") else None
+
+    def has_role(*roles) -> bool:
+        return current_role in roles
+
+    return {"current_user_role": current_role, "has_role": has_role}
+
+
+@auth_bp.before_app_request
+def enforce_rbac():
+    """Enforce role-based permissions globally for logged-in viewer and staff accounts."""
+    if not session.get("admin_logged_in"):
+        return None
+
+    endpoint = request.endpoint or ""
+    if endpoint == "static" or endpoint in PUBLIC_AUTH_ENDPOINTS:
+        return None
+
+    role = session.get("user_role", "admin")
+    path = request.path.rstrip("/")
+
+    if role == "viewer":
+        is_write_form = path.endswith("/new") or path.endswith("/edit") or path.endswith("/status")
+        if request.method != "GET" or is_write_form:
+            return (
+                render_template(
+                    "auth/forbidden.html",
+                    message="Viewer accounts have read-only access. Ask an administrator to upgrade your role to Staff or Admin.",
+                ),
+                403,
+            )
+
+    if role == "staff" and path.endswith("/delete"):
+        return (
+            render_template(
+                "auth/forbidden.html",
+                message="Only Admin accounts are allowed to delete records.",
+            ),
+            403,
+        )
+
+    return None
 
 
 @auth_bp.route("/login", methods=["GET", "POST"])
@@ -190,7 +268,7 @@ def register():
                         "username": username,
                         "email": email,
                         "password_hash": generate_password_hash(password),
-                        "role": "staff",
+                        "role": "viewer",
                     },
                     returning=True,
                 )
