@@ -4,6 +4,27 @@ from db import fetch_all, fetch_one
 
 dashboard_bp = Blueprint("dashboard", __name__)
 
+LOW_STOCK_THRESHOLD = 10
+
+
+def _get_low_stock_products(threshold: int = LOW_STOCK_THRESHOLD, limit: int = 8) -> tuple:
+    """Return (low_stock_products, total_low_stock_count) for products at or below threshold."""
+    count_row = fetch_one(
+        "SELECT COUNT(*) AS cnt FROM products WHERE stock_quantity <= %s",
+        (threshold,),
+    ) or {}
+    items = fetch_all(
+        """
+        SELECT product_id, stock_code, product_name, stock_quantity
+        FROM products
+        WHERE stock_quantity <= %s
+        ORDER BY stock_quantity ASC, product_name ASC
+        LIMIT %s
+        """,
+        (threshold, limit),
+    )
+    return items, int(count_row.get("cnt") or 0)
+
 
 def _get_monthly_sales() -> list:
     """Return monthly revenue and order counts for non-cancelled orders."""
@@ -121,6 +142,7 @@ def index():
     )
     monthly_sales = _get_monthly_sales()
     top_products = _get_top_products()
+    low_stock_products, low_stock_count = _get_low_stock_products()
 
     return render_template(
         "dashboard/index.html",
@@ -129,6 +151,9 @@ def index():
         status_breakdown=status_breakdown,
         monthly_sales=monthly_sales,
         top_products=top_products,
+        low_stock_products=low_stock_products,
+        low_stock_count=low_stock_count,
+        low_stock_threshold=LOW_STOCK_THRESHOLD,
     )
 
 

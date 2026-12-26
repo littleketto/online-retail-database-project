@@ -18,6 +18,32 @@
     </div>
 </div>
 
+{# Low-Stock Warning Alert Banner #}
+{% if low_stock_count > 0 %}
+<div class="alert alert-warning alert-dismissible fade show shadow-sm border-0 mb-4" role="alert">
+    <div class="d-flex flex-wrap justify-content-between align-items-start gap-2">
+        <div>
+            <h2 class="h6 alert-heading mb-1">
+                <i class="bi bi-exclamation-triangle-fill me-1"></i>
+                Low Stock Warning: {{ low_stock_count }} product(s) at or below {{ low_stock_threshold }} units
+            </h2>
+            <div class="small">
+                {% for item in low_stock_products %}
+                <span class="badge text-bg-dark me-1 mb-1">
+                    {{ item.product_name }} ({{ item.stock_code }}):
+                    <strong class="text-warning">{{ item.stock_quantity }} left</strong>
+                </span>
+                {% endfor %}
+            </div>
+        </div>
+        <a href="/products" class="btn btn-sm btn-outline-dark text-nowrap">
+            <i class="bi bi-box-seam me-1"></i>Manage Stock
+        </a>
+    </div>
+    <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Close"></button>
+</div>
+{% endif %}
+
 {# KPI Cards #}
 <div class="row g-3 mb-4">
     <div class="col-sm-6 col-xl-3">

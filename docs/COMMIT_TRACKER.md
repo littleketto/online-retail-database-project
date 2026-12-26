@@ -124,6 +124,6 @@
 - [x] **70.** `feat(export): implement CSV data export for all 8 main tables using raw SQL`
 - [x] **71.** `feat(dashboard): build executive dashboard with total revenue, order count and KPI cards`
 - [x] **72.** `feat(analytics): add Chart.js charts for monthly sales trends and top selling products`
-- [ ] **73.** `feat(alerts): add low-stock warning alert banner in dashboard`
+- [x] **73.** `feat(alerts): add low-stock warning alert banner in dashboard`
 - [ ] **74.** `test: add verification script to validate all 8 CRUD endpoints and SQL safety`
 - [ ] **75.** `docs: finalize project report and evaluation worksheet`
