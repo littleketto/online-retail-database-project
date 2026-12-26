@@ -1,10 +1,14 @@
 # Owner: Emirhan Ulu (ulue23)
 """Payments module: raw SQL queries and Flask routes for the payments table."""
+from datetime import datetime
+from decimal import Decimal, InvalidOperation
 from math import ceil
 
-from flask import Blueprint, render_template, request
+from flask import Blueprint, abort, flash, redirect, render_template, request, url_for
+from psycopg2 import errors
 
 from db import execute_query, fetch_all, fetch_one
+from routes.auth import login_required
 
 payments_bp = Blueprint("payments", __name__, url_prefix="/payments")
 
@@ -179,6 +183,76 @@ def list_customer_options() -> list:
 
 
 # ---------------------------------------------------------------------------
+# Form validation
+# ---------------------------------------------------------------------------
+
+def _parse_iso_datetime(raw: str):
+    """Parse an ISO datetime string (YYYY-MM-DDTHH:MM), returning None if empty."""
+    raw = (raw or "").strip()
+    if not raw:
+        return None
+    return datetime.fromisoformat(raw)
+
+
+def validate_payment_form(form, exclude_id: int = None):
+    """Clean and validate submitted payment fields. Returns (data, errors)."""
+    data, form_errors = {}, {}
+
+    order_id = _parse_positive_int(form.get("order_id"), default=0)
+    if order_id <= 0:
+        form_errors["order_id"] = "Please select a valid order."
+    data["order_id"] = order_id
+
+    customer_id = _parse_positive_int(form.get("customer_id"), default=0)
+    if customer_id <= 0:
+        form_errors["customer_id"] = "Please select a valid customer."
+    data["customer_id"] = customer_id
+
+    transaction_ref = (form.get("transaction_ref") or "").strip().upper()
+    if not transaction_ref:
+        form_errors["transaction_ref"] = "Transaction reference is required."
+    elif len(transaction_ref) > 60:
+        form_errors["transaction_ref"] = "Transaction reference must be at most 60 characters."
+    elif is_transaction_ref_taken(transaction_ref, exclude_id=exclude_id):
+        form_errors["transaction_ref"] = "Another payment already uses this transaction reference."
+    data["transaction_ref"] = transaction_ref
+
+    raw_amount = (form.get("amount") or "").strip()
+    try:
+        amount = Decimal(raw_amount)
+        if amount < 0:
+            form_errors["amount"] = "Payment amount cannot be negative."
+        else:
+            amount = amount.quantize(Decimal("0.01"))
+        data["amount"] = amount
+    except (InvalidOperation, ValueError):
+        form_errors["amount"] = "Enter a valid non-negative payment amount."
+        data["amount"] = raw_amount
+
+    currency = (form.get("currency") or "GBP").strip().upper()
+    if currency not in CURRENCIES:
+        form_errors["currency"] = "Please select a valid currency."
+    data["currency"] = currency
+
+    payment_status = (form.get("payment_status") or "Completed").strip()
+    if payment_status not in PAYMENT_STATUSES:
+        form_errors["payment_status"] = "Please select a valid payment status."
+    data["payment_status"] = payment_status
+
+    payment_date = None
+    try:
+        payment_date = _parse_iso_datetime(form.get("payment_date"))
+    except ValueError:
+        form_errors["payment_date"] = "Enter a valid payment date and time."
+    data["payment_date"] = payment_date
+
+    notes = (form.get("notes") or "").strip()
+    data["notes"] = notes or None
+
+    return data, form_errors
+
+
+# ---------------------------------------------------------------------------
 # Routes
 # ---------------------------------------------------------------------------
 
@@ -233,4 +307,99 @@ def list_payments():
         total=total,
         total_pages=total_pages,
         export_table="payments",
+    )
+
+
+@payments_bp.route("/new", methods=["GET", "POST"])
+@login_required
+def create_payment():
+    """Render and handle the new payment creation form."""
+    orders = list_order_options()
+    customers = list_customer_options()
+
+    if request.method == "POST":
+        data, form_errors = validate_payment_form(request.form)
+        if not form_errors:
+            try:
+                created = execute_query(INSERT_PAYMENT_SQL, data, returning=True)
+                flash(
+                    f"Payment #{created['payment_id']} ({data['transaction_ref']}) recorded.",
+                    "success",
+                )
+                return redirect(url_for("payments.list_payments"))
+            except errors.UniqueViolation:
+                form_errors["transaction_ref"] = "Another payment already uses this transaction reference."
+            except errors.ForeignKeyViolation:
+                form_errors["order_id"] = "Selected order or customer no longer exists."
+        return render_template(
+            "payments/form.html",
+            payment=request.form,
+            orders=orders,
+            customers=customers,
+            currencies=CURRENCIES,
+            statuses=PAYMENT_STATUSES,
+            errors=form_errors,
+        ), 400
+
+    return render_template(
+        "payments/form.html",
+        payment={},
+        orders=orders,
+        customers=customers,
+        currencies=CURRENCIES,
+        statuses=PAYMENT_STATUSES,
+        errors={},
+    )
+
+
+@payments_bp.route("/<int:payment_id>/edit", methods=["GET", "POST"])
+@login_required
+def edit_payment(payment_id: int):
+    """Update payment details, amount, currency, and status."""
+    existing = get_payment(payment_id)
+    if existing is None:
+        abort(404)
+
+    orders = list_order_options()
+    customers = list_customer_options()
+
+    if request.method == "POST":
+        data, form_errors = validate_payment_form(request.form, exclude_id=payment_id)
+        if not form_errors:
+            data["payment_id"] = payment_id
+            try:
+                execute_query(UPDATE_PAYMENT_SQL, data)
+                flash(
+                    f"Payment #{payment_id} ({data['transaction_ref']}) updated to {data['payment_status']}.",
+                    "success",
+                )
+                return redirect(url_for("payments.list_payments"))
+            except errors.UniqueViolation:
+                form_errors["transaction_ref"] = "Another payment already uses this transaction reference."
+            except errors.ForeignKeyViolation:
+                form_errors["order_id"] = "Selected order or customer no longer exists."
+        return render_template(
+            "payments/form.html",
+            payment_id=payment_id,
+            payment=request.form,
+            orders=orders,
+            customers=customers,
+            currencies=CURRENCIES,
+            statuses=PAYMENT_STATUSES,
+            errors=form_errors,
+        ), 400
+
+    payment_data = dict(existing)
+    if payment_data.get("payment_date"):
+        payment_data["payment_date"] = payment_data["payment_date"].strftime("%Y-%m-%dT%H:%M")
+
+    return render_template(
+        "payments/form.html",
+        payment_id=payment_id,
+        payment=payment_data,
+        orders=orders,
+        customers=customers,
+        currencies=CURRENCIES,
+        statuses=PAYMENT_STATUSES,
+        errors={},
     )
