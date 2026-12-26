@@ -57,12 +57,55 @@ GET_PRODUCT_SQL = (
     "SELECT p.product_id, p.category_id, p.supplier_id, p.stock_code, "
     "p.product_name, p.description, p.unit_price, p.stock_quantity, "
     "p.image_filename, pi.file_size AS blob_size, pi.mime_type AS blob_mime, "
-    "c.category_name, s.company_name AS supplier_name "
+    "c.category_name, c.department, c.tax_rate, "
+    "s.company_name AS supplier_name, s.country AS supplier_country, "
+    "s.lead_time_days, s.contact_email AS supplier_email "
     "FROM products p "
     "JOIN categories c ON c.category_id = p.category_id "
     "JOIN suppliers s ON s.supplier_id = p.supplier_id "
     "LEFT JOIN product_images pi ON pi.product_id = p.product_id "
     "WHERE p.product_id = %s"
+)
+
+PRODUCT_SALES_STATS_SQL = (
+    "SELECT "
+    "COALESCE(SUM(oi.quantity), 0) AS units_sold, "
+    "COALESCE(SUM(oi.line_total), 0.00) AS total_revenue, "
+    "COUNT(DISTINCT oi.order_id) AS order_count, "
+    "MAX(o.order_date) AS last_sold_at "
+    "FROM order_items oi "
+    "JOIN orders o ON o.order_id = oi.order_id "
+    "WHERE oi.product_id = %s AND o.order_status <> 'Cancelled'"
+)
+
+PRODUCT_REVIEW_STATS_SQL = (
+    "SELECT "
+    "COUNT(*) AS total_reviews, "
+    "COUNT(*) FILTER (WHERE is_approved = TRUE) AS approved_reviews, "
+    "ROUND(AVG(rating) FILTER (WHERE is_approved = TRUE)::NUMERIC, 2) AS avg_rating "
+    "FROM reviews WHERE product_id = %s"
+)
+
+PRODUCT_REVIEWS_SQL = (
+    "SELECT r.review_id, r.customer_id, r.rating, r.review_title, r.review_text, "
+    "r.review_date, r.is_approved, c.first_name, c.last_name, c.country "
+    "FROM reviews r "
+    "JOIN customers c ON c.customer_id = r.customer_id "
+    "WHERE r.product_id = %s "
+    "ORDER BY r.review_date DESC, r.review_id DESC "
+    "LIMIT 20"
+)
+
+PRODUCT_RECENT_ORDERS_SQL = (
+    "SELECT oi.item_id, oi.order_id, oi.quantity, oi.unit_price, oi.discount_rate, oi.line_total, "
+    "o.invoice_no, o.order_date, o.order_status, "
+    "c.customer_id, c.first_name, c.last_name "
+    "FROM order_items oi "
+    "JOIN orders o ON o.order_id = oi.order_id "
+    "JOIN customers c ON c.customer_id = o.customer_id "
+    "WHERE oi.product_id = %s "
+    "ORDER BY o.order_date DESC, oi.item_id DESC "
+    "LIMIT 10"
 )
 
 GET_PRODUCT_BLOB_SQL = (
@@ -172,6 +215,26 @@ def is_stock_code_taken(stock_code: str, exclude_id: int = None) -> bool:
 def get_product_order_item_count(product_id: int) -> int:
     """Return how many order_items rows reference this product."""
     return fetch_one(PRODUCT_ORDER_ITEM_COUNT_SQL, (product_id,))["total"]
+
+
+def get_product_sales_stats(product_id: int) -> dict:
+    """Return non-cancelled units sold, revenue, order count and last sale date."""
+    return fetch_one(PRODUCT_SALES_STATS_SQL, (product_id,)) or {}
+
+
+def get_product_review_stats(product_id: int) -> dict:
+    """Return total/approved review counts and average approved rating."""
+    return fetch_one(PRODUCT_REVIEW_STATS_SQL, (product_id,)) or {}
+
+
+def list_product_reviews(product_id: int) -> list:
+    """Return recent customer reviews for a product."""
+    return fetch_all(PRODUCT_REVIEWS_SQL, (product_id,))
+
+
+def list_product_recent_orders(product_id: int) -> list:
+    """Return recent order line items containing this product."""
+    return fetch_all(PRODUCT_RECENT_ORDERS_SQL, (product_id,))
 
 
 def list_category_options() -> list:
