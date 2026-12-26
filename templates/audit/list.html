@@ -1,0 +1,80 @@
+{% extends "base.html" %}
+
+{% block title %}Audit Logs{% endblock %}
+
+{% block content %}
+<div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-4">
+    <div>
+        <h1 class="h3 mb-1"><i class="bi bi-journal-text me-2"></i>Audit Logs</h1>
+        <p class="text-muted mb-0">Automatic history of database INSERT, UPDATE, and DELETE actions.</p>
+    </div>
+</div>
+
+<form method="get" class="row g-2 align-items-end mb-4">
+    <div class="col-md-4">
+        <label for="table_name" class="form-label">Table</label>
+        <select id="table_name" name="table_name" class="form-select">
+            <option value="">All Tables</option>
+            {% for tbl in tables %}
+            <option value="{{ tbl }}"{% if tbl == table_filter %} selected{% endif %}>{{ tbl }}</option>
+            {% endfor %}
+        </select>
+    </div>
+    <div class="col-md-4">
+        <label for="operation" class="form-label">Operation</label>
+        <select id="operation" name="operation" class="form-select">
+            <option value="">All Operations</option>
+            {% for op in operations %}
+            <option value="{{ op }}"{% if op == operation_filter %} selected{% endif %}>{{ op }}</option>
+            {% endfor %}
+        </select>
+    </div>
+    <div class="col-md-4 d-flex gap-2">
+        <button type="submit" class="btn btn-primary">Filter</button>
+        <a href="{{ url_for('audit.list_audit_logs') }}" class="btn btn-outline-secondary">Reset</a>
+    </div>
+</form>
+
+<div class="card shadow-sm border-0">
+    <div class="table-responsive">
+        <table class="table table-hover align-middle mb-0">
+            <thead class="table-light">
+                <tr>
+                    <th>ID</th>
+                    <th>Timestamp</th>
+                    <th>Table</th>
+                    <th>Operation</th>
+                    <th>Record ID</th>
+                    <th>Changed By</th>
+                    <th>Details</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for log in logs %}
+                <tr>
+                    <td>{{ log.log_id }}</td>
+                    <td class="text-nowrap">{{ log.changed_at }}</td>
+                    <td><code>{{ log.table_name }}</code></td>
+                    <td>
+                        {% if log.operation == 'INSERT' %}
+                        <span class="badge text-bg-success">INSERT</span>
+                        {% elif log.operation == 'UPDATE' %}
+                        <span class="badge text-bg-warning">UPDATE</span>
+                        {% else %}
+                        <span class="badge text-bg-danger">DELETE</span>
+                        {% endif %}
+                    </td>
+                    <td>{{ log.record_id if log.record_id is not none else '-' }}</td>
+                    <td>{{ log.changed_by }}</td>
+                    <td>{{ log.details or '-' }}</td>
+                </tr>
+                {% else %}
+                <tr>
+                    <td colspan="7" class="text-center text-muted py-4">No audit log entries found.</td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</div>
+{% endblock %}

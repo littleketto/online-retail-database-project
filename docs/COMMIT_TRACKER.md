@@ -120,7 +120,7 @@
 
 ## Phase 12: Security, Sessions, Analytics & Reporting
 - [x] **68.** `feat(auth): implement session-based login and logout for admin access`
-- [ ] **69.** `feat(audit): implement automatic action logging to audit_logs table on changes`
+- [x] **69.** `feat(audit): implement automatic action logging to audit_logs table on changes`
 - [ ] **70.** `feat(export): implement CSV data export for all 8 main tables using raw SQL`
 - [ ] **71.** `feat(dashboard): build executive dashboard with total revenue, order count and KPI cards`
 - [ ] **72.** `feat(analytics): add Chart.js charts for monthly sales trends and top selling products`
