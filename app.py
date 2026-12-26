@@ -15,6 +15,7 @@ def register_blueprints(app: Flask) -> None:
     blueprint_specs = (
         ("routes.auth", "auth_bp"),
         ("routes.audit", "audit_bp"),
+        ("routes.export", "export_bp"),
         ("routes.dashboard", "dashboard_bp"),
         ("routes.customers", "customers_bp"),
         ("routes.orders", "orders_bp"),

@@ -1,0 +1,31 @@
+{% extends "base.html" %}
+
+{% block title %}CSV Data Export{% endblock %}
+
+{% block content %}
+<div class="mb-4">
+    <h1 class="h3 mb-1"><i class="bi bi-file-earmark-spreadsheet me-2"></i>CSV Data Export</h1>
+    <p class="text-muted mb-0">Download any of the 8 main database tables as a UTF-8 CSV file.</p>
+</div>
+
+<div class="row g-3">
+    {% for tbl in tables %}
+    <div class="col-sm-6 col-lg-3">
+        <div class="card shadow-sm border-0 h-100">
+            <div class="card-body d-flex flex-column justify-content-between">
+                <div>
+                    <h2 class="h5 mb-1">{{ tbl.label }}</h2>
+                    <p class="text-muted small mb-3">
+                        <code>{{ tbl.name }}</code> &middot; {{ tbl.row_count }} row(s)
+                    </p>
+                </div>
+                <a href="{{ url_for('export.export_table_csv', table_name=tbl.name) }}"
+                   class="btn btn-outline-primary btn-sm w-100">
+                    <i class="bi bi-download me-1"></i>Download CSV
+                </a>
+            </div>
+        </div>
+    </div>
+    {% endfor %}
+</div>
+{% endblock %}
