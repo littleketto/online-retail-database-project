@@ -48,7 +48,7 @@ def create_app(config_class=Config) -> Flask:
 
     register_blueprints(app)
 
-    if "index" not in app.view_functions:
+    if not any(rule.rule == "/" for rule in app.url_map.iter_rules()):
         @app.route("/")
         def index():
             return jsonify(

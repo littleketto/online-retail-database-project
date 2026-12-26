@@ -1,0 +1,141 @@
+{% extends "base.html" %}
+
+{% block title %}Executive Dashboard{% endblock %}
+
+{% block content %}
+<div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-4">
+    <div>
+        <h1 class="h3 mb-1"><i class="bi bi-speedometer2 me-2"></i>Executive Dashboard</h1>
+        <p class="text-muted mb-0">Live overview of Online Retail II revenue, orders, customers, and inventory.</p>
+    </div>
+    <div class="d-flex gap-2">
+        <a href="{{ url_for('export.export_index') }}" class="btn btn-outline-primary btn-sm">
+            <i class="bi bi-file-earmark-spreadsheet me-1"></i>Export CSV
+        </a>
+        <a href="{{ url_for('audit.list_audit_logs') }}" class="btn btn-outline-secondary btn-sm">
+            <i class="bi bi-journal-text me-1"></i>Audit Logs
+        </a>
+    </div>
+</div>
+
+{# KPI Cards #}
+<div class="row g-3 mb-4">
+    <div class="col-sm-6 col-xl-3">
+        <div class="card shadow-sm border-0 h-100">
+            <div class="card-body">
+                <div class="d-flex justify-content-between align-items-start">
+                    <div>
+                        <div class="text-muted small text-uppercase fw-semibold">Total Revenue</div>
+                        <div class="h3 fw-bold mb-1 mt-1">&pound;{{ "{:,.2f}".format(kpis.total_revenue) }}</div>
+                        <div class="small text-muted">Avg order: &pound;{{ "{:,.2f}".format(kpis.avg_order_value) }}</div>
+                    </div>
+                    <span class="badge text-bg-success p-2 fs-5"><i class="bi bi-currency-pound"></i></span>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <div class="col-sm-6 col-xl-3">
+        <div class="card shadow-sm border-0 h-100">
+            <div class="card-body">
+                <div class="d-flex justify-content-between align-items-start">
+                    <div>
+                        <div class="text-muted small text-uppercase fw-semibold">Total Orders</div>
+                        <div class="h3 fw-bold mb-1 mt-1">{{ "{:,}".format(kpis.total_orders) }}</div>
+                        <div class="small text-muted">{{ "{:,}".format(kpis.active_orders) }} active (Pending/Processing)</div>
+                    </div>
+                    <span class="badge text-bg-primary p-2 fs-5"><i class="bi bi-receipt"></i></span>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <div class="col-sm-6 col-xl-3">
+        <div class="card shadow-sm border-0 h-100">
+            <div class="card-body">
+                <div class="d-flex justify-content-between align-items-start">
+                    <div>
+                        <div class="text-muted small text-uppercase fw-semibold">Customers</div>
+                        <div class="h3 fw-bold mb-1 mt-1">{{ "{:,}".format(kpis.total_customers) }}</div>
+                        <div class="small text-muted">Registered accounts</div>
+                    </div>
+                    <span class="badge text-bg-info p-2 fs-5"><i class="bi bi-people"></i></span>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <div class="col-sm-6 col-xl-3">
+        <div class="card shadow-sm border-0 h-100">
+            <div class="card-body">
+                <div class="d-flex justify-content-between align-items-start">
+                    <div>
+                        <div class="text-muted small text-uppercase fw-semibold">Products</div>
+                        <div class="h3 fw-bold mb-1 mt-1">{{ "{:,}".format(kpis.total_products) }}</div>
+                        <div class="small text-muted">{{ "{:,}".format(kpis.total_stock_units) }} units in stock</div>
+                    </div>
+                    <span class="badge text-bg-warning p-2 fs-5"><i class="bi bi-box-seam"></i></span>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+
+{# Recent Orders & Order Status Breakdown #}
+<div class="row g-3">
+    <div class="col-lg-8">
+        <div class="card shadow-sm border-0 h-100">
+            <div class="card-header bg-white d-flex justify-content-between align-items-center">
+                <h2 class="h6 mb-0 fw-semibold">Recent Orders</h2>
+                <a href="/orders" class="small text-decoration-none">View all &rarr;</a>
+            </div>
+            <div class="table-responsive">
+                <table class="table table-hover align-middle mb-0">
+                    <thead class="table-light">
+                        <tr>
+                            <th>Invoice</th>
+                            <th>Customer</th>
+                            <th>Date</th>
+                            <th>Status</th>
+                            <th class="text-end">Total</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for order in recent_orders %}
+                        <tr>
+                            <td><code>{{ order.invoice_no }}</code></td>
+                            <td>{{ order.customer_name }}</td>
+                            <td class="text-nowrap">{{ order.order_date }}</td>
+                            <td><span class="badge text-bg-secondary">{{ order.order_status }}</span></td>
+                            <td class="text-end">&pound;{{ "{:,.2f}".format(order.total_amount) }}</td>
+                        </tr>
+                        {% else %}
+                        <tr>
+                            <td colspan="5" class="text-center text-muted py-4">No orders yet.</td>
+                        </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    </div>
+
+    <div class="col-lg-4">
+        <div class="card shadow-sm border-0 h-100">
+            <div class="card-header bg-white">
+                <h2 class="h6 mb-0 fw-semibold">Order Status Breakdown</h2>
+            </div>
+            <ul class="list-group list-group-flush">
+                {% for row in status_breakdown %}
+                <li class="list-group-item d-flex justify-content-between align-items-center">
+                    <span>{{ row.order_status }}</span>
+                    <span class="badge text-bg-primary rounded-pill">{{ row.order_count }}</span>
+                </li>
+                {% else %}
+                <li class="list-group-item text-muted text-center py-4">No order data available.</li>
+                {% endfor %}
+            </ul>
+        </div>
+    </div>
+</div>
+{% endblock %}

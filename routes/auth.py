@@ -41,7 +41,7 @@ def login_required(view_func):
 def login():
     """Render the admin login form and authenticate credentials into session."""
     if session.get("admin_logged_in"):
-        return redirect(url_for("index"))
+        return redirect("/")
 
     next_url = request.args.get("next") or request.form.get("next") or ""
 
@@ -62,7 +62,7 @@ def login():
             flash(f"Welcome back, {username}.", "success")
             if _is_safe_redirect_url(next_url):
                 return redirect(next_url)
-            return redirect(url_for("index"))
+            return redirect("/")
 
         flash("Invalid administrator username or password.", "danger")
         return render_template("auth/login.html", username=username, next_url=next_url), 401
