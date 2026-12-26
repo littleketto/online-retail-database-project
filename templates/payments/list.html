@@ -1,0 +1,194 @@
+{# Owner: Emirhan Ulu (ulue23) #}
+{% extends "base.html" %}
+
+{% block title %}Payments{% endblock %}
+
+{% block content %}
+<div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
+    <div>
+        <h1 class="h3 mb-0">Payments</h1>
+        <div class="text-muted small">
+            {{ total }} payment{{ "" if total == 1 else "s" }}
+            {% if status %} with status <strong>{{ status }}</strong>{% endif %}
+            {% if currency %} in <strong>{{ currency }}</strong>{% endif %}
+            {% if search %} matching &ldquo;{{ search }}&rdquo;{% endif %}
+        </div>
+    </div>
+    <div class="d-flex gap-2">
+        {% include "partials/_export_button.html" %}
+        <a href="/payments/new" class="btn btn-primary">
+            <i class="bi bi-plus-lg me-1"></i>Record payment
+        </a>
+    </div>
+</div>
+
+{# Status summary cards #}
+{% set total_all_count = status_summary.values() | map(attribute='count') | sum %}
+<div class="row g-3 mb-3">
+    {% for st in statuses %}
+    {% set info = status_summary.get(st, {'count': 0, 'total_amount': 0}) %}
+    <div class="col-6 col-lg-3">
+        <div class="card card-shadow h-100">
+            <div class="card-body py-3">
+                <div class="d-flex justify-content-between align-items-center mb-1">
+                    <span class="text-muted small fw-semibold">{{ st }}</span>
+                    <span class="badge text-bg-light border">{{ info.count }}</span>
+                </div>
+                <div class="h5 mb-0 fw-bold">{{ "{:,.2f}".format(info.total_amount) }}</div>
+            </div>
+        </div>
+    </div>
+    {% endfor %}
+</div>
+
+{# Status filter tabs #}
+<ul class="nav nav-pills flex-wrap gap-1 mb-3">
+    <li class="nav-item">
+        <a class="nav-link py-1 px-3{% if not status %} active{% endif %}"
+           href="{{ url_for('payments.list_payments', q=search, currency=currency) }}">
+            All <span class="badge text-bg-light ms-1">{{ total_all_count }}</span>
+        </a>
+    </li>
+    {% for st in statuses %}
+    <li class="nav-item">
+        <a class="nav-link py-1 px-3{% if status == st %} active{% endif %}"
+           href="{{ url_for('payments.list_payments', status=st, q=search, currency=currency) }}">
+            {{ st }} <span class="badge text-bg-light ms-1">{{ status_summary.get(st, {}).get('count', 0) }}</span>
+        </a>
+    </li>
+    {% endfor %}
+</ul>
+
+{# Search and currency filter #}
+<form method="get" action="{{ url_for('payments.list_payments') }}" class="row g-2 mb-3" role="search">
+    {% if status %}<input type="hidden" name="status" value="{{ status }}">{% endif %}
+    <div class="col-md-7">
+        <div class="input-group">
+            <span class="input-group-text bg-white"><i class="bi bi-search"></i></span>
+            <input type="search" name="q" value="{{ search }}" class="form-control"
+                   placeholder="Search by transaction ref, invoice no, customer or notes"
+                   aria-label="Search payments">
+        </div>
+    </div>
+    <div class="col-md-3">
+        <select name="currency" class="form-select" aria-label="Filter by currency">
+            <option value="">All currencies</option>
+            {% for cur in currencies %}
+            <option value="{{ cur }}"{% if cur == currency %} selected{% endif %}>{{ cur }}</option>
+            {% endfor %}
+        </select>
+    </div>
+    <div class="col-md-2 d-flex gap-2">
+        <button type="submit" class="btn btn-outline-primary flex-fill">Filter</button>
+        {% if search or status or currency %}
+        <a href="{{ url_for('payments.list_payments') }}" class="btn btn-outline-secondary"
+           title="Clear filters" aria-label="Clear filters"><i class="bi bi-x-lg"></i></a>
+        {% endif %}
+    </div>
+</form>
+
+<div class="card card-shadow">
+    {% if payments %}
+    <div class="table-responsive">
+        <table class="table table-modern table-hover align-middle mb-0">
+            <thead>
+                <tr>
+                    <th>Transaction Ref</th>
+                    <th>Order</th>
+                    <th>Customer</th>
+                    <th>Date</th>
+                    <th class="text-end">Amount</th>
+                    <th>Currency</th>
+                    <th>Status</th>
+                    <th class="text-end">Actions</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for p in payments %}
+                <tr>
+                    <td class="text-nowrap"><code>{{ p.transaction_ref }}</code></td>
+                    <td class="text-nowrap">
+                        <a href="{{ url_for('orders.order_invoice', order_id=p.order_id) }}" class="text-decoration-none fw-semibold">
+                            {{ p.invoice_no }}
+                        </a>
+                        <div class="text-muted small">Order #{{ p.order_id }}</div>
+                    </td>
+                    <td>
+                        <a href="{{ url_for('customers.customer_detail', customer_id=p.customer_id) }}" class="text-decoration-none">
+                            {{ p.first_name }} {{ p.last_name }}
+                        </a>
+                        <div class="text-muted small">{{ p.country }}</div>
+                    </td>
+                    <td class="text-nowrap small">
+                        {{ p.payment_date.strftime("%d %b %Y %H:%M") if p.payment_date else "—" }}
+                    </td>
+                    <td class="text-end text-nowrap fw-semibold">
+                        {{ "{:,.2f}".format(p.amount) }}
+                    </td>
+                    <td class="text-nowrap">
+                        <span class="badge text-bg-light border">{{ p.currency }}</span>
+                    </td>
+                    <td class="text-nowrap">
+                        <span class="badge-status badge-status-{{ p.payment_status|lower|replace(' ', '-') }}">
+                            {{ p.payment_status }}
+                        </span>
+                    </td>
+                    <td class="text-end text-nowrap">
+                        <a href="/payments/{{ p.payment_id }}/edit"
+                           class="btn btn-sm btn-outline-secondary" title="Edit payment">
+                            <i class="bi bi-pencil"></i><span class="d-none d-lg-inline ms-1">Edit</span>
+                        </a>
+                        <button type="button" class="btn btn-sm btn-outline-danger" title="Delete payment"
+                                data-bs-toggle="modal" data-bs-target="#deleteConfirmModal"
+                                data-delete-url="/payments/{{ p.payment_id }}/delete"
+                                data-item-name="payment #{{ p.payment_id }} ({{ p.transaction_ref }})">
+                            <i class="bi bi-trash"></i><span class="d-none d-lg-inline ms-1">Delete</span>
+                        </button>
+                    </td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% if total_pages > 1 %}
+    <div class="card-footer bg-white d-flex justify-content-between align-items-center">
+        <span class="text-muted small">Page {{ page }} of {{ total_pages }}</span>
+        <nav aria-label="Payments pagination">
+            <ul class="pagination pagination-sm mb-0">
+                <li class="page-item{% if page <= 1 %} disabled{% endif %}">
+                    <a class="page-link"
+                       href="{{ url_for('payments.list_payments', page=page - 1, q=search, status=status, currency=currency) }}">
+                        Previous
+                    </a>
+                </li>
+                {% for p in range(1, total_pages + 1) %}
+                {% if p == 1 or p == total_pages or (p >= page - 2 and p <= page + 2) %}
+                <li class="page-item{% if p == page %} active{% endif %}">
+                    <a class="page-link"
+                       href="{{ url_for('payments.list_payments', page=p, q=search, status=status, currency=currency) }}">
+                        {{ p }}
+                    </a>
+                </li>
+                {% elif p == page - 3 or p == page + 3 %}
+                <li class="page-item disabled"><span class="page-link">&hellip;</span></li>
+                {% endif %}
+                {% endfor %}
+                <li class="page-item{% if page >= total_pages %} disabled{% endif %}">
+                    <a class="page-link"
+                       href="{{ url_for('payments.list_payments', page=page + 1, q=search, status=status, currency=currency) }}">
+                        Next
+                    </a>
+                </li>
+            </ul>
+        </nav>
+    </div>
+    {% endif %}
+    {% else %}
+    <div class="empty-state">
+        <i class="bi bi-credit-card"></i>
+        {% if search or status or currency %}No payments match the current filters.{% else %}No payments yet.{% endif %}
+    </div>
+    {% endif %}
+</div>
+{% include "partials/_delete_modal.html" %}
+{% endblock %}

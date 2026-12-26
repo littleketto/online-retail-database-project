@@ -121,6 +121,20 @@ EXPORT_TABLES = {
         """,
         "count_query": "SELECT COUNT(*) AS cnt FROM reviews",
     },
+    "payments": {
+        "label": "Payments",
+        "columns": [
+            "payment_id", "order_id", "customer_id", "transaction_ref",
+            "payment_date", "amount", "currency", "payment_status", "notes",
+        ],
+        "query": """
+            SELECT payment_id, order_id, customer_id, transaction_ref,
+                   payment_date, amount, currency, payment_status, notes
+            FROM payments
+            ORDER BY payment_id ASC
+        """,
+        "count_query": "SELECT COUNT(*) AS cnt FROM payments",
+    },
 }
 
 

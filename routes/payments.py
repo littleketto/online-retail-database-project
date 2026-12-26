@@ -1,6 +1,8 @@
 # Owner: Emirhan Ulu (ulue23)
 """Payments module: raw SQL queries and Flask routes for the payments table."""
-from flask import Blueprint
+from math import ceil
+
+from flask import Blueprint, render_template, request
 
 from db import execute_query, fetch_all, fetch_one
 
@@ -174,3 +176,61 @@ def list_order_options() -> list:
 def list_customer_options() -> list:
     """Return customers for the payment form dropdown."""
     return fetch_all(LIST_CUSTOMER_OPTIONS_SQL)
+
+
+# ---------------------------------------------------------------------------
+# Routes
+# ---------------------------------------------------------------------------
+
+PER_PAGE = 20
+
+
+def _parse_positive_int(value: str, default: int = 1) -> int:
+    """Parse a positive integer query parameter, falling back to default."""
+    try:
+        parsed = int((value or "").strip())
+    except ValueError:
+        return default
+    return parsed if parsed > 0 else default
+
+
+@payments_bp.route("/")
+def list_payments():
+    """Display paginated payments with status summary, status tabs, currency filter, and search."""
+    search = (request.args.get("q") or "").strip()
+    status = (request.args.get("status") or "").strip()
+    if status not in PAYMENT_STATUSES:
+        status = ""
+    currency = (request.args.get("currency") or "").strip().upper()
+    if currency not in CURRENCIES:
+        currency = ""
+    page = _parse_positive_int(request.args.get("page"), default=1)
+
+    total = count_payments(search=search, status=status, currency=currency)
+    total_pages = max(ceil(total / PER_PAGE), 1)
+    page = min(page, total_pages)
+    offset = (page - 1) * PER_PAGE
+
+    payments = list_payments_page(
+        search=search,
+        status=status,
+        currency=currency,
+        limit=PER_PAGE,
+        offset=offset,
+    )
+    status_summary = payment_status_summary()
+
+    return render_template(
+        "payments/list.html",
+        payments=payments,
+        currencies=CURRENCIES,
+        statuses=PAYMENT_STATUSES,
+        status_summary=status_summary,
+        search=search,
+        status=status,
+        currency=currency,
+        page=page,
+        total=total,
+        total_pages=total_pages,
+        export_table="payments",
+    )

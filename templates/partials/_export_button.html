@@ -1,0 +1,7 @@
+{# Owner: Emirhan Ulu (ulue23) #}
+{% if export_table is defined and export_table %}
+<a href="{{ url_for('export.export_table_csv', table_name=export_table) }}"
+   class="btn btn-outline-success">
+    <i class="bi bi-download me-1"></i>Export CSV
+</a>
+{% endif %}

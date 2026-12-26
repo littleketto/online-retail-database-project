@@ -25,6 +25,7 @@ def register_blueprints(app: Flask) -> None:
         ("routes.shipments", "shipments_bp"),
         ("routes.order_items", "order_items_bp"),
         ("routes.reviews", "reviews_bp"),
+        ("routes.payments", "payments_bp"),
     )
     for module_name, attr_name in blueprint_specs:
         try:
