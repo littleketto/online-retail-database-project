@@ -301,6 +301,24 @@ def list_suppliers():
     )
 
 
+@suppliers_bp.route("/<int:supplier_id>")
+def supplier_detail(supplier_id: int):
+    """Display supplier performance scorecard with inventory valuation, ratings and products."""
+    supplier = get_supplier(supplier_id)
+    if supplier is None:
+        abort(404)
+
+    scorecard = get_supplier_scorecard(supplier_id)
+    products = list_supplier_products(supplier_id)
+
+    return render_template(
+        "suppliers/detail.html",
+        supplier=supplier,
+        scorecard=scorecard,
+        products=products,
+    )
+
+
 @suppliers_bp.route("/new", methods=["GET", "POST"])
 def create_supplier():
     """Render and handle the new supplier creation form."""

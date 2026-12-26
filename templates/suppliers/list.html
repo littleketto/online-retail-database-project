@@ -60,7 +60,8 @@
                 {% for supplier in suppliers %}
                 <tr>
                     <td>
-                        <span class="fw-semibold">{{ supplier.company_name }}</span>
+                        <a href="{{ url_for('suppliers.supplier_detail', supplier_id=supplier.supplier_id) }}"
+                           class="fw-semibold text-reset text-decoration-none">{{ supplier.company_name }}</a>
                         <div class="text-muted small">#{{ supplier.supplier_id }}</div>
                     </td>
                     <td>

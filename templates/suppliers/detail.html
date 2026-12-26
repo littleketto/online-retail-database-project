@@ -1,0 +1,177 @@
+{% extends "base.html" %}
+
+{% block title %}{{ supplier.company_name }} Scorecard{% endblock %}
+
+{% block content %}
+<nav aria-label="breadcrumb">
+    <ol class="breadcrumb small mb-2">
+        <li class="breadcrumb-item"><a href="{{ url_for('suppliers.list_suppliers') }}">Suppliers</a></li>
+        <li class="breadcrumb-item active" aria-current="page">#{{ supplier.supplier_id }}</li>
+    </ol>
+</nav>
+
+<div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
+    <div>
+        <h1 class="h3 mb-1">{{ supplier.company_name }}</h1>
+        <div class="text-muted small">
+            Supplier #{{ supplier.supplier_id }} &middot;
+            <span class="badge text-bg-light border">{{ supplier.country }}</span>
+        </div>
+    </div>
+    <div class="d-flex gap-2">
+        <a href="{{ url_for('suppliers.edit_supplier', supplier_id=supplier.supplier_id) }}" class="btn btn-outline-secondary">
+            <i class="bi bi-pencil me-1"></i>Edit
+        </a>
+        <button type="button" class="btn btn-outline-danger"
+                data-bs-toggle="modal" data-bs-target="#deleteConfirmModal"
+                data-delete-url="{{ url_for('suppliers.delete_supplier', supplier_id=supplier.supplier_id) }}"
+                data-item-name="supplier #{{ supplier.supplier_id }} ({{ supplier.company_name }})">
+            <i class="bi bi-trash me-1"></i>Delete
+        </button>
+    </div>
+</div>
+
+{# Contact + Performance KPIs #}
+<div class="row g-3 mb-4">
+    <div class="col-lg-4">
+        <div class="card card-shadow h-100">
+            <div class="card-body">
+                <h2 class="h6 text-muted text-uppercase mb-3"><i class="bi bi-person-lines-fill me-1"></i>Contact &amp; Logistics</h2>
+                <dl class="row small mb-0">
+                    <dt class="col-4 text-muted fw-normal">Contact</dt>
+                    <dd class="col-8 fw-semibold">{{ supplier.contact_name }}</dd>
+
+                    <dt class="col-4 text-muted fw-normal">Email</dt>
+                    <dd class="col-8"><a href="mailto:{{ supplier.contact_email }}" class="text-decoration-none">{{ supplier.contact_email }}</a></dd>
+
+                    <dt class="col-4 text-muted fw-normal">Phone</dt>
+                    <dd class="col-8">{{ supplier.contact_phone or "—" }}</dd>
+
+                    <dt class="col-4 text-muted fw-normal">Lead Time</dt>
+                    <dd class="col-8 mb-0">
+                        <strong>{{ supplier.lead_time_days }} days</strong>
+                        {% if scorecard.avg_catalog_lead_time is not none %}
+                            {% if supplier.lead_time_days <= scorecard.avg_catalog_lead_time %}
+                            <span class="badge text-bg-success ms-1">Faster than avg ({{ scorecard.avg_catalog_lead_time }}d)</span>
+                            {% else %}
+                            <span class="badge text-bg-warning text-dark ms-1">Slower than avg ({{ scorecard.avg_catalog_lead_time }}d)</span>
+                            {% endif %}
+                        {% endif %}
+                    </dd>
+                </dl>
+            </div>
+        </div>
+    </div>
+
+    <div class="col-lg-8">
+        <div class="row g-3 h-100">
+            <div class="col-6 col-md-3">
+                <div class="card card-shadow h-100"><div class="card-body">
+                    <div class="text-muted small">Supplied Products</div>
+                    <div class="fs-4 fw-semibold">{{ scorecard.product_count or 0 }}</div>
+                    <div class="small text-muted">
+                        {% if (scorecard.low_stock_count or 0) > 0 %}
+                        <span class="text-warning fw-semibold">{{ scorecard.low_stock_count }} low stock</span>
+                        {% else %}
+                        Stock healthy
+                        {% endif %}
+                    </div>
+                </div></div>
+            </div>
+            <div class="col-6 col-md-3">
+                <div class="card card-shadow h-100"><div class="card-body">
+                    <div class="text-muted small">Inventory Value</div>
+                    <div class="fs-4 fw-semibold">&pound;{{ "{:,.2f}".format(scorecard.inventory_value or 0) }}</div>
+                    <div class="small text-muted">{{ "{:,}".format(scorecard.total_stock_units or 0) }} units in stock</div>
+                </div></div>
+            </div>
+            <div class="col-6 col-md-3">
+                <div class="card card-shadow h-100"><div class="card-body">
+                    <div class="text-muted small">Sales Revenue</div>
+                    <div class="fs-4 fw-semibold">&pound;{{ "{:,.2f}".format(scorecard.total_revenue or 0) }}</div>
+                    <div class="small text-muted">{{ "{:,}".format(scorecard.units_sold or 0) }} units sold</div>
+                </div></div>
+            </div>
+            <div class="col-6 col-md-3">
+                <div class="card card-shadow h-100"><div class="card-body">
+                    <div class="text-muted small">Avg Rating</div>
+                    <div class="fs-4 fw-semibold">
+                        {% if scorecard.avg_product_rating is not none %}
+                        {{ scorecard.avg_product_rating }} <span class="text-warning">&#9733;</span>
+                        {% else %}
+                        <span class="text-muted">—</span>
+                        {% endif %}
+                    </div>
+                    <div class="small text-muted">{{ scorecard.review_count or 0 }} approved reviews</div>
+                </div></div>
+            </div>
+        </div>
+    </div>
+</div>
+
+{# Supplied Products Table #}
+<div class="card card-shadow">
+    <div class="card-header bg-white d-flex justify-content-between align-items-center">
+        <h2 class="h6 mb-0 fw-semibold"><i class="bi bi-box-seam me-1"></i>Supplied Products</h2>
+        <span class="text-muted small">{{ products|length }} product{{ "" if products|length == 1 else "s" }}</span>
+    </div>
+    {% if products %}
+    <div class="table-responsive">
+        <table class="table table-modern table-hover align-middle mb-0">
+            <thead>
+                <tr>
+                    <th>Stock Code</th>
+                    <th>Product</th>
+                    <th>Category</th>
+                    <th class="text-end">Unit Price</th>
+                    <th class="text-end">Stock</th>
+                    <th class="text-end">Stock Value</th>
+                    <th class="text-end">Units Sold</th>
+                    <th class="text-end">Revenue</th>
+                    <th class="text-end">Rating</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for p in products %}
+                <tr>
+                    <td class="text-nowrap"><code>{{ p.stock_code }}</code></td>
+                    <td class="fw-semibold">
+                        <a href="{{ url_for('products.product_detail', product_id=p.product_id) }}"
+                           class="text-reset text-decoration-none">{{ p.product_name }}</a>
+                    </td>
+                    <td><span class="badge text-bg-light border">{{ p.category_name }}</span></td>
+                    <td class="text-end text-nowrap">&pound;{{ "{:,.2f}".format(p.unit_price) }}</td>
+                    <td class="text-end text-nowrap">
+                        {% if p.stock_quantity == 0 %}
+                        <span class="badge text-bg-danger">0</span>
+                        {% elif p.stock_quantity <= 10 %}
+                        <span class="badge text-bg-warning text-dark">{{ p.stock_quantity }}</span>
+                        {% else %}
+                        {{ "{:,}".format(p.stock_quantity) }}
+                        {% endif %}
+                    </td>
+                    <td class="text-end text-nowrap">&pound;{{ "{:,.2f}".format(p.stock_value) }}</td>
+                    <td class="text-end">{{ "{:,}".format(p.units_sold) }}</td>
+                    <td class="text-end text-nowrap fw-semibold">&pound;{{ "{:,.2f}".format(p.total_revenue) }}</td>
+                    <td class="text-end text-nowrap">
+                        {% if p.avg_rating is not none %}
+                        <span class="badge text-bg-warning text-dark">{{ p.avg_rating }} &#9733; ({{ p.review_count }})</span>
+                        {% else %}
+                        <span class="text-muted small">—</span>
+                        {% endif %}
+                    </td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% else %}
+    <div class="empty-state">
+        <i class="bi bi-box-seam"></i>
+        This supplier currently supplies no products.
+    </div>
+    {% endif %}
+</div>
+
+{% include "partials/_delete_modal.html" %}
+{% endblock %}
