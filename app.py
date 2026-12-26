@@ -17,6 +17,7 @@ def register_blueprints(app: Flask) -> None:
         ("routes.audit", "audit_bp"),
         ("routes.export", "export_bp"),
         ("routes.dashboard", "dashboard_bp"),
+        ("routes.analytics", "analytics_bp"),
         ("routes.customers", "customers_bp"),
         ("routes.orders", "orders_bp"),
         ("routes.categories", "categories_bp"),
