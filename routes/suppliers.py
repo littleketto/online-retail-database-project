@@ -60,6 +60,70 @@ GET_SUPPLIER_SQL = (
     "GROUP BY s.supplier_id"
 )
 
+SUPPLIER_SCORECARD_SQL = (
+    "SELECT "
+    "COALESCE(inv.product_count, 0) AS product_count, "
+    "COALESCE(inv.total_stock_units, 0) AS total_stock_units, "
+    "COALESCE(inv.inventory_value, 0.00) AS inventory_value, "
+    "COALESCE(inv.low_stock_count, 0) AS low_stock_count, "
+    "COALESCE(sales.units_sold, 0) AS units_sold, "
+    "COALESCE(sales.total_revenue, 0.00) AS total_revenue, "
+    "rev.avg_product_rating, "
+    "COALESCE(rev.review_count, 0) AS review_count, "
+    "(SELECT ROUND(AVG(lead_time_days)::NUMERIC, 1) FROM suppliers) AS avg_catalog_lead_time "
+    "FROM suppliers s "
+    "LEFT JOIN ("
+    "    SELECT supplier_id, COUNT(*) AS product_count, "
+    "    COALESCE(SUM(stock_quantity), 0) AS total_stock_units, "
+    "    COALESCE(SUM(unit_price * stock_quantity), 0.00) AS inventory_value, "
+    "    COUNT(*) FILTER (WHERE stock_quantity <= 10) AS low_stock_count "
+    "    FROM products GROUP BY supplier_id"
+    ") inv ON inv.supplier_id = s.supplier_id "
+    "LEFT JOIN ("
+    "    SELECT p.supplier_id, SUM(oi.quantity) AS units_sold, "
+    "    ROUND(SUM(oi.line_total), 2) AS total_revenue "
+    "    FROM products p "
+    "    JOIN order_items oi ON oi.product_id = p.product_id "
+    "    JOIN orders o ON o.order_id = oi.order_id "
+    "    WHERE o.order_status <> 'Cancelled' "
+    "    GROUP BY p.supplier_id"
+    ") sales ON sales.supplier_id = s.supplier_id "
+    "LEFT JOIN ("
+    "    SELECT p.supplier_id, COUNT(r.review_id) AS review_count, "
+    "    ROUND(AVG(r.rating)::NUMERIC, 2) AS avg_product_rating "
+    "    FROM products p "
+    "    JOIN reviews r ON r.product_id = p.product_id "
+    "    WHERE r.is_approved = TRUE "
+    "    GROUP BY p.supplier_id"
+    ") rev ON rev.supplier_id = s.supplier_id "
+    "WHERE s.supplier_id = %s"
+)
+
+SUPPLIER_PRODUCTS_SQL = (
+    "SELECT p.product_id, p.stock_code, p.product_name, p.unit_price, p.stock_quantity, "
+    "ROUND(p.unit_price * p.stock_quantity, 2) AS stock_value, "
+    "c.category_name, "
+    "COALESCE(sales.units_sold, 0) AS units_sold, "
+    "COALESCE(sales.total_revenue, 0.00) AS total_revenue, "
+    "rev.avg_rating, COALESCE(rev.review_count, 0) AS review_count "
+    "FROM products p "
+    "JOIN categories c ON c.category_id = p.category_id "
+    "LEFT JOIN ("
+    "    SELECT oi.product_id, SUM(oi.quantity) AS units_sold, "
+    "    ROUND(SUM(oi.line_total), 2) AS total_revenue "
+    "    FROM order_items oi "
+    "    JOIN orders o ON o.order_id = oi.order_id "
+    "    WHERE o.order_status <> 'Cancelled' "
+    "    GROUP BY oi.product_id"
+    ") sales ON sales.product_id = p.product_id "
+    "LEFT JOIN ("
+    "    SELECT product_id, COUNT(*) AS review_count, ROUND(AVG(rating)::NUMERIC, 2) AS avg_rating "
+    "    FROM reviews WHERE is_approved = TRUE GROUP BY product_id"
+    ") rev ON rev.product_id = p.product_id "
+    "WHERE p.supplier_id = %s "
+    "ORDER BY total_revenue DESC, p.product_name ASC"
+)
+
 SUPPLIER_PRODUCT_COUNT_SQL = (
     "SELECT COUNT(*) AS total FROM products WHERE supplier_id = %s"
 )
@@ -127,6 +191,16 @@ def get_supplier(supplier_id: int):
 def get_supplier_product_count(supplier_id: int) -> int:
     """Return how many products are currently supplied by the given supplier."""
     return fetch_one(SUPPLIER_PRODUCT_COUNT_SQL, (supplier_id,))["total"]
+
+
+def get_supplier_scorecard(supplier_id: int) -> dict:
+    """Return aggregated inventory, sales, rating and lead-time benchmark metrics for a supplier."""
+    return fetch_one(SUPPLIER_SCORECARD_SQL, (supplier_id,)) or {}
+
+
+def list_supplier_products(supplier_id: int) -> list:
+    """Return all products supplied by the given supplier with sales and rating metrics."""
+    return fetch_all(SUPPLIER_PRODUCTS_SQL, (supplier_id,))
 
 
 def is_company_name_taken(company_name: str, exclude_id: int = None) -> bool:
