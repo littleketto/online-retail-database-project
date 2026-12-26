@@ -505,6 +505,28 @@ def list_products():
     )
 
 
+@products_bp.route("/<int:product_id>")
+def product_detail(product_id: int):
+    """Display product overview with BLOB image, supplier, sales metrics, orders and reviews."""
+    product = get_product(product_id)
+    if product is None:
+        abort(404)
+
+    sales_stats = get_product_sales_stats(product_id)
+    review_stats = get_product_review_stats(product_id)
+    reviews = list_product_reviews(product_id)
+    recent_orders = list_product_recent_orders(product_id)
+
+    return render_template(
+        "products/detail.html",
+        product=product,
+        sales_stats=sales_stats,
+        review_stats=review_stats,
+        reviews=reviews,
+        recent_orders=recent_orders,
+    )
+
+
 @products_bp.route("/<int:product_id>/image")
 def serve_product_image(product_id: int):
     """Serve a product image directly from PostgreSQL BYTEA BLOB storage (with disk fallback)."""

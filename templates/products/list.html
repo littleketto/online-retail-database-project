@@ -89,7 +89,10 @@
                     </td>
                     <td class="text-nowrap"><code>{{ product.stock_code }}</code></td>
                     <td>
-                        <div class="fw-semibold">{{ product.product_name }}</div>
+                        <div class="fw-semibold">
+                            <a href="{{ url_for('products.product_detail', product_id=product.product_id) }}"
+                               class="text-reset text-decoration-none">{{ product.product_name }}</a>
+                        </div>
                         {% if product.description %}
                         <div class="text-muted small">{{ product.description|truncate(70) }}</div>
                         {% endif %}
