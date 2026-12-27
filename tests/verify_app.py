@@ -165,7 +165,7 @@ ENDPOINT_ROLES = {
         (
             "export.export_index", "export.export_table_csv", "export.export_table_json",
             "customers.create_customer", "customers.edit_customer",
-            "orders.create_order", "orders.update_order_status", "orders.cancel_order",
+            "orders.create_order", "orders.edit_order", "orders.update_order_status", "orders.cancel_order",
             "categories.create_category", "categories.edit_category",
             "products.create_product", "products.edit_product", "products.adjust_product_stock",
             "suppliers.create_supplier", "suppliers.edit_supplier",
@@ -201,6 +201,9 @@ LIVE_ENDPOINTS = {
     ),
     **dict.fromkeys(("/audit/", "/users"), ("admin",)),
 }
+
+# The lock taken by the routes that change or delete a user
+LOCK_ADMINS_SQL = "SELECT user_id FROM users WHERE role = 'admin' ORDER BY user_id FOR UPDATE"
 
 SQL_KEYWORD_RE = re.compile(r"\b(SELECT|INSERT|UPDATE|DELETE)\b", re.IGNORECASE)
 DB_CALL_NAMES = {"fetch_all", "fetch_one", "execute_query", "execute"}
@@ -253,11 +256,46 @@ def check_secret_key_required() -> list:
     return errors
 
 
+def reset_limiters() -> None:
+    """Forget the attempts of earlier checks, which all come from the same address."""
+    auth.login_limiter.reset()
+    auth.register_limiter.reset()
+
+
 class FakeUsersTable:
     """In-memory stand-in for the users table, so auth checks never touch a real database."""
 
     def __init__(self):
         self.rows = []
+        self._result = []
+
+    @contextmanager
+    def transaction(self):
+        """Yield this table as the cursor; a failed block leaves the rows as they were."""
+        saved = [dict(row) for row in self.rows]
+        try:
+            yield self
+        except Exception:
+            self.rows[:] = saved
+            raise
+
+    def execute(self, query, params=None):
+        self._result = []
+        if query == LOCK_ADMINS_SQL:
+            self._result = [
+                {"user_id": row["user_id"]} for row in self.rows if row["role"] == "admin"
+            ]
+        elif query == auth.GET_USER_BY_ID_SQL:
+            row = self.fetch_one(query, params)
+            self._result = [] if row is None else [row]
+        else:
+            self.execute_query(query, params)
+
+    def fetchone(self):
+        return self._result[0] if self._result else None
+
+    def fetchall(self):
+        return self._result
 
     def fetch_one(self, query, params=None):
         if query == auth.COUNT_ADMINS_SQL:
@@ -322,6 +360,7 @@ class FakeUsersTable:
             fetch_one=self.fetch_one,
             fetch_all=self.fetch_all,
             execute_query=self.execute_query,
+            transaction=self.transaction,
         )
 
 
@@ -338,7 +377,7 @@ def open_session(client, user) -> None:
 def check_admin_bootstrap(app) -> list:
     """Verify admins come only from create-admin and login never creates or recreates one."""
     errors = []
-    auth.login_limiter.reset()
+    reset_limiters()
     users = FakeUsersTable()
     username = "first_admin"
     password = secrets.token_urlsafe(16)
@@ -397,6 +436,7 @@ def check_registration(app) -> list:
     password = secrets.token_urlsafe(16)
 
     def register(name, email):
+        reset_limiters()  # this check registers more often than the limit allows
         return app.test_client().post(
             "/register",
             data={
@@ -454,7 +494,7 @@ def check_registration(app) -> list:
 def check_auth_and_health(app) -> list:
     """Verify /health, /login, and /logout work without requiring a live DB."""
     errors = []
-    auth.login_limiter.reset()
+    reset_limiters()
     client = app.test_client()
     password = secrets.token_urlsafe(16)
     users = FakeUsersTable()
@@ -503,7 +543,7 @@ def check_auth_and_health(app) -> list:
 def check_session_revocation(app) -> list:
     """Verify demotion, deletion and password changes take effect on already open sessions."""
     errors = []
-    auth.login_limiter.reset()
+    reset_limiters()
     old_password = secrets.token_urlsafe(16)
     new_password = secrets.token_urlsafe(16)
     users = FakeUsersTable()
@@ -810,6 +850,7 @@ class FakeStockDb:
         self.open = False
         self.deleted_while_waiting = False
         self.duplicate = False  # the order already has a line item for the product
+        self.paid = Decimal("0.00")  # active payments of the order, whose total is always 1.00
         self._row = None
 
     @contextmanager
@@ -864,6 +905,8 @@ class FakeStockDb:
             self._row = {"item_id": 2}
         elif query == order_items.GET_ORDER_TOTAL_SQL:
             self._row = {"total_amount": Decimal("1.00")}
+        elif query == order_items.ORDER_ACTIVE_PAYMENTS_SQL:
+            self._row = {"paid": self.paid}
         else:
             raise AssertionError(f"Unexpected query: {query}")
 
@@ -920,6 +963,13 @@ def check_order_item_stock(app) -> list:
         db = FakeStockDb()
         expect(db, delete_url, 1, 302, 110, "Delete")
         expect(db, delete_url, 1, 302, 110, "Repeated delete")
+
+        # Active payments must stay covered by the order total.
+        db = FakeStockDb()
+        db.paid = Decimal("1.01")
+        expect(db, delete_url, 1, 302, 100, "Delete below the active payments")
+        if db.quantity != 10:
+            errors.append("An item needed to cover the active payments was deleted.")
 
         # The item disappears while this request waits for the lock on the order.
         for url, status in ((delete_url, 302), (edit_url, 404)):
@@ -1227,7 +1277,7 @@ def check_payment_consistency(app) -> list:
         with patch.multiple(
             payments,
             transaction=db.transaction,
-            get_payment=Mock(return_value={"payment_id": payment_id}),
+            get_payment=Mock(return_value={"payment_id": payment_id, "order_id": 1}),
             list_order_options=Mock(return_value=[]),
             is_transaction_ref_taken=Mock(return_value=False),
             execute_query=Mock(side_effect=AssertionError("Write outside the transaction")),
@@ -1380,27 +1430,33 @@ class FakeShipmentDb:
         self.orders = {1: status, 2: "Pending", 3: "Cancelled"}
         # shipment_id -> (order_id, shipment_status)
         self.shipments = {} if shipment is None else {5: shipment}
+        self.stock = 10
+        self.refunded = []  # orders whose completed payments were refunded
         self.queries = []
         self.fail_on = None
         self.on_order_lock = None  # called once, as if another request had committed first
         self.open = False
         self._row = None
+        self._rows = []
 
     @contextmanager
     def transaction(self):
-        saved = (dict(self.orders), dict(self.shipments))
+        saved = (dict(self.orders), dict(self.shipments), self.stock, list(self.refunded))
         self.queries.clear()
         self.open = True
         try:
             yield self
         except Exception:
-            self.orders, self.shipments = saved
+            self.orders, self.shipments, self.stock, self.refunded = saved
             raise
         finally:
             self.open = False
 
     def fetchone(self):
         return self._row
+
+    def fetchall(self):
+        return self._rows
 
     def execute(self, query, params=None):
         if not self.open:
@@ -1429,6 +1485,12 @@ class FakeShipmentDb:
             self.shipments[params["shipment_id"]] = (params["order_id"], params["shipment_status"])
         elif query == shipments.UPDATE_ORDER_STATUS_SQL:
             self.orders[params[1]] = params[0]
+        elif query.startswith("UPDATE payments SET payment_status = 'Refunded' WHERE order_id = %s"):
+            self.refunded.append(params[0])
+        elif query.startswith("SELECT product_id, quantity FROM order_items WHERE order_id = %s"):
+            self._rows = [{"product_id": 7, "quantity": 3}]
+        elif query.startswith("UPDATE products SET stock_quantity = stock_quantity + %s"):
+            self.stock += params[0]
         else:
             raise AssertionError(f"Unexpected query: {query}")
 
@@ -1452,7 +1514,7 @@ def check_shipment_order_status(app) -> list:
         with patch.multiple(
             shipments,
             transaction=db.transaction,
-            get_shipment=Mock(return_value={"shipment_id": 5}),
+            get_shipment=Mock(return_value={"shipment_id": 5, "order_id": 1}),
             list_order_options=Mock(return_value=[]),
             is_tracking_number_taken=Mock(return_value=False),
             execute_query=Mock(side_effect=AssertionError("Write outside the transaction")),
@@ -1472,6 +1534,10 @@ def check_shipment_order_status(app) -> list:
             expected = before
         if (db.orders, db.shipments) != expected:
             errors.append(f"{case}: expected {expected}, got {(db.orders, db.shipments)}.")
+        # Only a returned shipment refunds the order and puts its 3 units back in stock.
+        returned = code == 302 and shipment_status == "Returned"
+        if (db.refunded, db.stock) != (([order_id], 13) if returned else ([], 10)):
+            errors.append(f"{case}: refunded orders {db.refunded}, stock {db.stock}.")
 
     # Each case runs for a new shipment and for an edited one.
     routes = ((new_url, None), (edit_url, (1, "Preparing")))
@@ -1480,7 +1546,9 @@ def check_shipment_order_status(app) -> list:
         for current in ("Pending", "Processing", "Shipped", "Delivered"):
             for target in shipments.SHIPMENT_STATUSES:
                 after = current
-                if target == "Delivered":
+                if target == "Returned":
+                    after = "Cancelled"
+                elif target == "Delivered":
                     after = "Delivered"
                 elif target == "In Transit" and current != "Delivered":
                     after = "Shipped"
@@ -1756,7 +1824,7 @@ def check_audit_log(app) -> list:
         )
         if trigger_sql not in schema:
             errors.append(f"sql/schema.sql has no audit trigger on {table}.")
-    if "COALESCE(NULLIF(current_setting('app.user', true), ''), current_user)" not in schema:
+    if "COALESCE(NULLIF(current_setting('app.user', true), ''), session_user)" not in schema:
         errors.append("fn_audit_log() does not fall back to the database role.")
     if "changed_by VARCHAR(50) DEFAULT 'admin'" in schema:
         errors.append("audit_logs.changed_by still defaults to 'admin'.")
@@ -1952,6 +2020,14 @@ def check_live_constraints() -> list:
                 """Set the column and undo it; return the violated constraint, or None."""
                 cur.execute("SAVEPOINT o1")
                 try:
+                    if (table, column) == ("orders", "total_amount"):
+                        # The app role may set the total only on INSERT; triggers update it.
+                        cur.execute(
+                            "INSERT INTO orders (customer_id, invoice_no, payment_method, "
+                            "shipping_address, total_amount) VALUES (%s, %s, 'PayPal', 'Nowhere', %s)",
+                            (ids["customers"], f"{tag}-T", value),
+                        )
+                        return None
                     cur.execute(
                         f"UPDATE {table} SET {column} = %s WHERE {AUDITED_TABLES[table]} = %s",
                         (value, ids[table]),
@@ -2219,7 +2295,10 @@ def check_redundant_data(app) -> list:
     client = app.test_client()
     open_session(client, users.add("image_admin", "admin"))
     image = b"\x89PNG fake image"
-    product = {"product_id": 7, "product_name": "Mug", "blob_size": 3, "blob_filename": "old.png"}
+    product = {
+        "product_id": 7, "product_name": "Mug", "category_id": 1,
+        "blob_size": 3, "blob_filename": "old.png",
+    }
 
     def submit(url, upload=None, **fields):
         """Post the product form; return the status and the executed (query, params) pairs."""
@@ -2496,7 +2575,7 @@ def check_invalid_input() -> list:
     # becoming the 500 response that these checks look for.
     app = create_app()
     app.config.update(TESTING=False, DEBUG=False, CSRF_ENABLED=False)
-    auth.login_limiter.reset()
+    reset_limiters()
     users = FakeUsersTable()
     client = app.test_client()
     open_session(client, users.add("input_admin", "admin"))
@@ -2798,7 +2877,7 @@ def check_login_security() -> list:
     if not form_count:
         errors.append("No POST form was found in the templates.")
 
-    auth.login_limiter.reset()
+    reset_limiters()
     with users.patched():
         client = app.test_client()
         resp = client.get("/login")
@@ -2834,7 +2913,7 @@ def check_login_security() -> list:
         app.config["CSRF_ENABLED"] = False
 
         # Login limit: 10 attempts per minute and address.
-        auth.login_limiter.reset()
+        reset_limiters()
         client = app.test_client()
         wrong = {**credentials, "password": "wrong-password"}
         for attempt in range(1, auth.LOGIN_MAX_ATTEMPTS + 1):
@@ -2848,7 +2927,7 @@ def check_login_security() -> list:
         expect(client.get("/login"), 200, "GET /login while limited")
         resp = client.post("/login", data=wrong, environ_overrides={"REMOTE_ADDR": "203.0.113.9"})
         expect(resp, 401, "Login from another address")
-        auth.login_limiter.reset()
+        reset_limiters()
 
         # Password length on registration and password change
         for length, status in ((7, 400), (8, 302)):
@@ -3059,14 +3138,24 @@ def check_live_crud(app, clients) -> list:
         edit(
             "products", product_id, f"/products/{product_id}/edit",
             {**form, "unit_price": "2.50", "stock_quantity": "10"},
-            {"unit_price": Decimal("2.50"), "stock_quantity": 10},
+            # The edit must not overwrite the stock, which has its own atomic route.
+            {"unit_price": Decimal("2.50"), "stock_quantity": 5},
         )
+        request("viewer", "POST", f"/products/{product_id}/stock", 403, {"delta": "5"})
+        expect_stock(product_id, 5, "Stock adjustment by a viewer")
+        request("staff", "POST", f"/products/{product_id}/stock", 302, {"delta": "5"})
+        expect_stock(product_id, 10, "Stock adjustment")
 
         form = {
             "customer_id": customer_id, "invoice_no": tag, "payment_method": "PayPal",
             "shipping_address": "Nowhere",
         }
         order_id = create("orders", "/orders/new", form, "invoice_no", tag)
+        edit(
+            "orders", order_id, f"/orders/{order_id}/edit",
+            {**form, "shipping_address": "Elsewhere"},
+            {"shipping_address": "Elsewhere", "invoice_no": tag, "order_status": "Pending"},
+        )
         edit(
             "orders", order_id, f"/orders/{order_id}/status",
             {"order_status": "Processing"}, {"order_status": "Processing"},
@@ -3163,7 +3252,7 @@ def check_live_access(app) -> list:
     tag = secrets.token_hex(6)
     password = secrets.token_urlsafe(16)
     clients = {}
-    auth.login_limiter.reset()
+    reset_limiters()
     with rolled_back_database():
         for role in ("viewer", "staff", "admin"):
             username = f"verify_{role}_{tag}"
@@ -3247,6 +3336,12 @@ def main() -> int:
     app.config.update(TESTING=True, CSRF_ENABLED=False)
 
     all_errors = []
+
+    # Checks 1-24 use fakes. An incomplete one must fail instead of changing real data.
+    no_database = patch(
+        "psycopg2.connect", side_effect=AssertionError("An offline check used the real database")
+    )
+    no_database.start()
 
     print("[1/25]Checking blueprint and CRUD route registration...")
     bp_errors = check_blueprints_and_routes(app)
@@ -3368,6 +3463,7 @@ def main() -> int:
     all_errors.extend(role_errors)
     print("  PASS" if not role_errors else f"  FAIL ({len(role_errors)} issue(s))")
 
+    no_database.stop()
     print("[25/25] Checking roles, CRUD and constraints on the live database...")
     live_errors, live_msg = check_live_db_endpoints(app, required=args.live_db)
     all_errors.extend(live_errors)

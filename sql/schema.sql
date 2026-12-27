@@ -763,7 +763,8 @@ BEGIN
         TG_TABLE_NAME,
         TG_OP,
         (COALESCE(v_new, v_old) ->> TG_ARGV[0])::INTEGER,
-        LEFT(COALESCE(NULLIF(current_setting('app.user', true), ''), current_user), 50),
+        -- session_user: in a SECURITY DEFINER function current_user is the function's owner
+        LEFT(COALESCE(NULLIF(current_setting('app.user', true), ''), session_user), 50),
         v_details::TEXT
     );
     RETURN NULL;  -- ignored for AFTER triggers

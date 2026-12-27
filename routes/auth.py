@@ -362,12 +362,6 @@ def login():
     next_url = request.args.get("next") or request.form.get("next") or ""
 
     if request.method == "POST":
-        retry_after = register_limiter.hit((request.remote_addr or "").strip())
-        if retry_after:
-            flash(f"Too many registration attempts. Try again in {retry_after} seconds.", "danger")
-            page = render_template("auth/register.html", form_data={}, errors={})
-            return page, 429, {"Retry-After": str(retry_after)}
-
         username = (request.form.get("username") or "").strip()
         password = request.form.get("password") or ""
 
