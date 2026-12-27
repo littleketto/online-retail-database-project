@@ -89,6 +89,10 @@
                            class="btn btn-sm btn-outline-secondary" title="View printable invoice">
                             <i class="bi bi-printer"></i>
                         </a>
+                        <a href="{{ url_for('orders.edit_order', order_id=order.order_id) }}"
+                           class="btn btn-sm btn-outline-secondary" title="Edit order">
+                            <i class="bi bi-pencil"></i>
+                        </a>
                         <a href="{{ url_for('orders.update_order_status', order_id=order.order_id) }}"
                            class="btn btn-sm btn-outline-primary" title="Change status">
                             <i class="bi bi-arrow-repeat"></i>

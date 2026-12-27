@@ -97,9 +97,25 @@ CUSTOMER_OPTIONS_SQL = (
     "FROM customers ORDER BY last_name, first_name, customer_id LIMIT 200"
 )
 
+GET_SINGLE_CUSTOMER_OPTION_SQL = (
+    "SELECT customer_id, first_name, last_name, city, country "
+    "FROM customers WHERE customer_id = %s"
+)
+
 CUSTOMER_EXISTS_SQL = "SELECT customer_id FROM customers WHERE customer_id = %s"
 
 INVOICE_TAKEN_SQL = "SELECT 1 AS taken FROM orders WHERE invoice_no = %s"
+INVOICE_TAKEN_OTHER_SQL = "SELECT 1 AS taken FROM orders WHERE invoice_no = %s AND order_id <> %s"
+
+UPDATE_ORDER_SQL = (
+    "UPDATE orders SET "
+    "customer_id = %(customer_id)s, "
+    "invoice_no = %(invoice_no)s, "
+    "order_date = %(order_date)s, "
+    "payment_method = %(payment_method)s, "
+    "shipping_address = %(shipping_address)s "
+    "WHERE order_id = %(order_id)s"
+)
 
 INSERT_ORDER_SQL = (
     "INSERT INTO orders "
@@ -256,8 +272,18 @@ def generate_invoice_no() -> str:
     return "W" + datetime.now().strftime("%y%m%d%H%M%S")
 
 
-def validate_order_form(form):
-    """Clean and validate the new-order form. Returns (data, errors)."""
+def list_customer_options(include_customer_id: int = None) -> list:
+    """Return customers for the order form dropdown, always including include_customer_id if given."""
+    options = fetch_all(CUSTOMER_OPTIONS_SQL)
+    if include_customer_id is not None and not any(c["customer_id"] == include_customer_id for c in options):
+        current_customer = fetch_one(GET_SINGLE_CUSTOMER_OPTION_SQL, (include_customer_id,))
+        if current_customer is not None:
+            options.insert(0, current_customer)
+    return options
+
+
+def validate_order_form(form, exclude_order_id: int = None):
+    """Clean and validate the new/edit order form. Returns (data, errors)."""
     data, form_errors = {}, {}
 
     customer_id = parse_id(form.get("customer_id"))
@@ -267,10 +293,16 @@ def validate_order_form(form):
         form_errors["customer_id"] = "The selected customer does not exist."
     data["customer_id"] = customer_id
 
-    invoice_no = (form.get("invoice_no") or "").strip().upper() or generate_invoice_no()
-    if not INVOICE_PATTERN.match(invoice_no):
+    invoice_no = (form.get("invoice_no") or "").strip().upper() or (
+        "" if exclude_order_id is not None else generate_invoice_no()
+    )
+    if not invoice_no:
+        form_errors["invoice_no"] = "Invoice number is required."
+    elif not INVOICE_PATTERN.match(invoice_no):
         form_errors["invoice_no"] = "Use up to 20 letters, digits or dashes."
-    elif fetch_one(INVOICE_TAKEN_SQL, (invoice_no,)):
+    elif exclude_order_id is not None and fetch_one(INVOICE_TAKEN_OTHER_SQL, (invoice_no, exclude_order_id)):
+        form_errors["invoice_no"] = f"Invoice {invoice_no} already exists."
+    elif exclude_order_id is None and fetch_one(INVOICE_TAKEN_SQL, (invoice_no,)):
         form_errors["invoice_no"] = f"Invoice {invoice_no} already exists."
     data["invoice_no"] = invoice_no
 
@@ -366,7 +398,50 @@ def create_order():
         "orders/form.html",
         order=form_data,
         errors=form_errors,
-        customers=fetch_all(CUSTOMER_OPTIONS_SQL),
+        customers=list_customer_options(include_customer_id=form_data.get("customer_id")),
+        statuses=ORDER_STATUSES,
+        payment_methods=PAYMENT_METHODS,
+    ), status_code
+
+
+@orders_bp.route("/<int:order_id>/edit", methods=["GET", "POST"])
+def edit_order(order_id: int):
+    """Edit an existing order's customer, invoice number, date, payment method, and shipping address."""
+    existing = get_order(order_id)
+    if existing is None:
+        abort(404)
+
+    form_data, form_errors = existing, {}
+    status_code = 200
+    if request.method == "POST":
+        status_code = 400
+        form_data, form_errors = validate_order_form(request.form, exclude_order_id=order_id)
+        form_data["order_status"] = existing["order_status"]
+        form_data["total_amount"] = existing["total_amount"]
+        if not form_errors:
+            form_data["order_id"] = order_id
+            try:
+                execute_query(UPDATE_ORDER_SQL, form_data)
+            except errors.UniqueViolation:
+                form_errors["invoice_no"] = f"Invoice {form_data['invoice_no']} already exists."
+            except errors.ForeignKeyViolation:
+                form_errors["customer_id"] = (
+                    "Cannot change customer because existing payments reference this order and customer."
+                )
+            except DataError:
+                flash(INVALID_VALUE_MESSAGE, "danger")
+            else:
+                flash(f"Order {form_data['invoice_no']} (#{order_id}) was updated.", "success")
+                return redirect(url_for("orders.list_orders"))
+        if form_errors:
+            flash("Please fix the highlighted fields.", "danger")
+
+    return render_template(
+        "orders/form.html",
+        order=form_data,
+        order_id=order_id,
+        errors=form_errors,
+        customers=list_customer_options(include_customer_id=existing["customer_id"]),
         statuses=ORDER_STATUSES,
         payment_methods=PAYMENT_METHODS,
     ), status_code
