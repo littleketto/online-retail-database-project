@@ -25,6 +25,9 @@ ALTER ROLE :"app_user" WITH
     LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS
     PASSWORD :'app_password';
 
+ALTER ROLE :"app_user" SET statement_timeout = '10s';
+ALTER ROLE :"app_user" SET idle_in_transaction_session_timeout = '30s';
+
 -- Start from zero so that re-running also removes grants dropped from this file
 REVOKE ALL ON DATABASE :"DBNAME" FROM PUBLIC, :"app_user";
 REVOKE ALL ON SCHEMA public FROM PUBLIC, :"app_user";

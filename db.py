@@ -28,8 +28,14 @@ def get_pool() -> _ConnectionPool:
     # Without the lock, concurrent first requests would each create their own pool.
     with _pool_lock:
         if _connection_pool is None:
+            params = Config.get_db_params()
+            # Guard against runaway queries and stuck transactions (C7).
+            params.setdefault(
+                "options",
+                "-c statement_timeout=10000 -c idle_in_transaction_session_timeout=30000",
+            )
             _connection_pool = _ConnectionPool(
-                Config.DB_POOL_MIN, Config.DB_POOL_MAX, **Config.get_db_params()
+                Config.DB_POOL_MIN, Config.DB_POOL_MAX, **params
             )
         return _connection_pool
 
@@ -41,6 +47,19 @@ def close_pool() -> None:
         if _connection_pool is not None:
             _connection_pool.closeall()
             _connection_pool = None
+
+
+def _is_connection_alive(conn) -> bool:
+    """Verify a pooled connection is still usable before handing it to a caller (C6)."""
+    if conn is None or conn.closed:
+        return False
+    try:
+        with conn.cursor() as cur:
+            cur.execute("SELECT 1")
+        conn.rollback()
+        return True
+    except Exception:
+        return False
 
 
 @contextmanager
@@ -58,10 +77,13 @@ def get_connection():
     # The outer finally frees the slot even if getconn() or putconn() fails.
     try:
         conn = conn_pool.getconn()
+        if not _is_connection_alive(conn):
+            conn_pool.putconn(conn, close=True)
+            conn = conn_pool.getconn()
         try:
             yield conn
         finally:
-            conn_pool.putconn(conn)
+            conn_pool.putconn(conn, close=bool(conn.closed))
     finally:
         conn_pool.slots.release()
 

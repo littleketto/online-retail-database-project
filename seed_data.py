@@ -694,6 +694,8 @@ def generate_payment_seed(orders: list, seed: int = RANDOM_SEED) -> list:
 def run_seed_statements(statements: list) -> int:
     """Execute (query, params) pairs inside a single transaction and return how many ran."""
     with transaction() as cur:
+        # Skip per-row audit_logs during bulk seeding so audit_logs does not bloat (C5).
+        cur.execute("SET LOCAL app.skip_audit = 'on'")
         for query, params in statements:
             cur.execute(query, params)
     return len(statements)
