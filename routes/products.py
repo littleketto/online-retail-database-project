@@ -1,3 +1,5 @@
+# Owner: Çağdaş Candan (littleketto)
+# Contributors: Özkan Öztürk (ozturkom22), Emirhan Ulu (ulue23)
 """Products module: raw SQL queries and Flask routes for the products table."""
 from math import ceil
 import os

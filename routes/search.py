@@ -1,3 +1,4 @@
+# Owner: Çağdaş Candan (littleketto)
 """Global cross-table search module: parameterized raw SQL search across 5 main entities."""
 from flask import Blueprint, render_template, request
 

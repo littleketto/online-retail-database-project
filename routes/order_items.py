@@ -1,3 +1,5 @@
+# Owner: Çağdaş Candan (littleketto)
+# Contributors: Emirhan Ulu (ulue23)
 """Order items module: raw SQL queries and Flask routes for the order_items table."""
 from decimal import Decimal
 from math import ceil

@@ -1,3 +1,5 @@
+# Owner: Çağdaş Candan (littleketto)
+# Contributors: Emirhan Ulu (ulue23), Özkan Öztürk (ozturkom22)
 import threading
 from contextlib import contextmanager
 from psycopg2 import pool

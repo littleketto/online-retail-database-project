@@ -1,3 +1,5 @@
+-- Owner: Ozan Şahingöz (Ozian12125, sahingoz23)
+-- Contributors: Emirhan Ulu (ulue23), Çağdaş Candan (littleketto), Özkan Öztürk (ozturkom22)
 -- =========================================================
 -- Online Retail II - Master DDL (PostgreSQL 16)
 -- =========================================================
@@ -5,7 +7,7 @@
 -- The named ck_* constraints below are repeated in the upgrade block after the users table,
 -- which adds them to existing databases. Change both places together.
 
--- Member 1: customers & orders
+-- Ozan Şahingöz: customers & orders
 
 CREATE TABLE IF NOT EXISTS customers (
     customer_id        SERIAL PRIMARY KEY,
@@ -45,7 +47,7 @@ CREATE TABLE IF NOT EXISTS orders (
     CONSTRAINT uq_orders_order_customer UNIQUE (order_id, customer_id)
 );
 
--- Member 3: suppliers (required before products, which references it)
+-- Özkan Öztürk: suppliers (required before products, which references it)
 
 CREATE TABLE IF NOT EXISTS suppliers (
     supplier_id     SERIAL PRIMARY KEY,
@@ -61,7 +63,7 @@ CREATE TABLE IF NOT EXISTS suppliers (
     CONSTRAINT ck_suppliers_country CHECK (length(trim(country)) > 0)
 );
 
--- Member 2: categories & products
+-- Emirhan Ulu: categories; Çağdaş Candan: products
 
 CREATE TABLE IF NOT EXISTS categories (
     category_id    SERIAL PRIMARY KEY,
@@ -89,7 +91,7 @@ CREATE TABLE IF NOT EXISTS products (
     CONSTRAINT ck_products_product_name CHECK (length(trim(product_name)) > 0)
 );
 
--- Member 4: order_items
+-- Çağdaş Candan: order_items
 
 CREATE TABLE IF NOT EXISTS order_items (
     item_id        SERIAL PRIMARY KEY,
@@ -108,7 +110,7 @@ CREATE TABLE IF NOT EXISTS order_items (
     CONSTRAINT uq_order_items_order_product UNIQUE (order_id, product_id)
 );
 
--- Member 3: shipments
+-- Çağdaş Candan: shipments
 
 CREATE TABLE IF NOT EXISTS shipments (
     shipment_id         SERIAL PRIMARY KEY,
@@ -128,7 +130,7 @@ CREATE TABLE IF NOT EXISTS shipments (
     )
 );
 
--- Member 4: reviews
+-- Özkan Öztürk: reviews
 
 CREATE TABLE IF NOT EXISTS reviews (
     review_id     SERIAL PRIMARY KEY,
@@ -144,7 +146,7 @@ CREATE TABLE IF NOT EXISTS reviews (
     CONSTRAINT uq_reviews_product_customer UNIQUE (product_id, customer_id)
 );
 
--- Member 5 (ulue23): payments
+-- Emirhan Ulu: payments
 
 CREATE TABLE IF NOT EXISTS payments (
     payment_id      SERIAL PRIMARY KEY,

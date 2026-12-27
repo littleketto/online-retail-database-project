@@ -1,3 +1,5 @@
+# Owner: Özkan Öztürk (ozturkom22)
+# Contributors: Ozan Şahingöz (Ozian12125, sahingoz23), Emirhan Ulu (ulue23)
 """Reviews module: raw SQL queries and Flask routes for the reviews table."""
 from math import ceil
 

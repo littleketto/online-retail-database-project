@@ -1,3 +1,5 @@
+// Owner: Ozan Şahingöz (Ozian12125, sahingoz23)
+// Contributors: Özkan Öztürk (ozturkom22)
 /* ==========================================================================
    Online Retail II - generic client-side form validation
    Add class="needs-validation" to a <form> to enable it. Supported checks:

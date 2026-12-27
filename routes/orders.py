@@ -1,3 +1,5 @@
+# Owner: Ozan Şahingöz (Ozian12125, sahingoz23)
+# Contributors: Emirhan Ulu (ulue23), Özkan Öztürk (ozturkom22)
 """Orders module: raw SQL queries and Flask routes for the orders table."""
 from datetime import datetime
 from decimal import Decimal

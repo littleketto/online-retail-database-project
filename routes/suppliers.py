@@ -1,3 +1,5 @@
+# Owner: Özkan Öztürk (ozturkom22)
+# Contributors: Ozan Şahingöz (Ozian12125, sahingoz23), Çağdaş Candan (littleketto)
 """Suppliers module: raw SQL queries and Flask routes for the suppliers table."""
 import re
 

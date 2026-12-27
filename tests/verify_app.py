@@ -1,3 +1,4 @@
+# Owner: Emirhan Ulu (ulue23)
 """Verification script for all 8 CRUD endpoints, auth/export/dashboard routes, and SQL safety.
 
 Usage:

@@ -1,3 +1,4 @@
+# Owner: Emirhan Ulu (ulue23)
 from flask import Blueprint, render_template, request
 
 from db import fetch_all

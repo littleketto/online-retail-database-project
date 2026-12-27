@@ -1,3 +1,5 @@
+# Owner: Ozan Şahingöz (Ozian12125, sahingoz23)
+# Contributors: Emirhan Ulu (ulue23), Çağdaş Candan (littleketto)
 """Customers module: raw SQL queries and Flask routes for the customers table."""
 import re
 from math import ceil

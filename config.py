@@ -1,3 +1,5 @@
+# Owner: Çağdaş Candan (littleketto)
+# Contributors: Emirhan Ulu (ulue23)
 import os
 from dotenv import load_dotenv
 

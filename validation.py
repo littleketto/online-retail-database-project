@@ -1,3 +1,4 @@
+# Owner: Emirhan Ulu (ulue23)
 """Parsing of submitted numbers within the limits of the column types in sql/schema.sql."""
 from decimal import Decimal, InvalidOperation
 import re

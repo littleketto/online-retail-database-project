@@ -1,3 +1,4 @@
+# Owner: Emirhan Ulu (ulue23)
 """Tells the database who is behind a change.
 
 The audit_logs entries themselves are written by the fn_audit_log() triggers in

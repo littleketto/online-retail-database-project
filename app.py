@@ -1,3 +1,5 @@
+# Owner: Çağdaş Candan (littleketto)
+# Contributors: Emirhan Ulu (ulue23)
 import atexit
 import hmac
 import secrets

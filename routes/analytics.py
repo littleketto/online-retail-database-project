@@ -1,3 +1,5 @@
+# Owner: Çağdaş Candan (littleketto)
+# Contributors: Emirhan Ulu (ulue23)
 """Advanced SQL analytics module: Window Functions, CTEs, HAVING, and Subqueries."""
 import threading
 import time

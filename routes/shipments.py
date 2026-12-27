@@ -1,3 +1,5 @@
+# Owner: Çağdaş Candan (littleketto)
+# Contributors: Emirhan Ulu (ulue23)
 """Shipments module: raw SQL queries and Flask routes for the shipments table."""
 from datetime import date
 from math import ceil

@@ -1,3 +1,5 @@
+# Owner: Emirhan Ulu (ulue23)
+# Contributors: Özkan Öztürk (ozturkom22)
 import csv
 from datetime import date, datetime
 from decimal import Decimal

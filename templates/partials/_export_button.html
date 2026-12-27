@@ -1,4 +1,5 @@
-{# Owner: Emirhan Ulu (ulue23) #}
+{# Owner: Emirhan Ulu (ulue23) -#}
+{# Contributors: Özkan Öztürk (ozturkom22) -#}
 {% if export_table is defined and export_table and has_role('admin', 'staff') %}
 <div class="btn-group" role="group" aria-label="Export {{ export_table }}">
     <a href="{{ url_for('export.export_table_csv', table_name=export_table) }}"

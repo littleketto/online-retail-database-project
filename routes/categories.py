@@ -1,3 +1,5 @@
+# Owner: Emirhan Ulu (ulue23)
+# Contributors: Özkan Öztürk (ozturkom22), Ozan Şahingöz (Ozian12125, sahingoz23)
 """Categories module: raw SQL queries and Flask routes for the categories table."""
 from decimal import Decimal
 from itertools import groupby

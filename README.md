@@ -1,14 +1,14 @@
 # Online Retail Database Management System
 
-A comprehensive, relational database web application built for the **Database Systems Term Project (2026-2027 Fall Term)**. The project models an end-to-end retail and e-commerce platform using the **UCI Online Retail II** dataset, normalized and extended into an 8-table relational architecture with pure **Raw SQL** (no ORM) data access.
+A comprehensive, relational database web application built for the **Database Systems Term Project (2026-2027 Fall Term)**. The project models an end-to-end retail and e-commerce platform using the **UCI Online Retail II** dataset, normalized and extended into a relational architecture with 9 main tables with pure **Raw SQL** (no ORM) data access.
 
 ---
 
 ## 🚀 Key Features & Highlights
 
 - **Pure Raw SQL Execution:** Fully compliant with the strict non-ORM requirement. All queries (CRUD, aggregations, transactions) are written as native, parameterized SQL statements via PostgreSQL drivers.
-- **Normalized 8-Table Architecture:** Exceeds the minimum requirement (6 tables) with 8 core entities, each containing between 5 and 7 non-key attributes.
-- **Relational Integrity:** Implements 8 Foreign Key constraints linking customers, orders, order items, products, categories, suppliers, shipments, and reviews.
+- **Normalized Architecture with 9 Main Tables:** Exceeds the minimum requirement (6 tables) with 9 core entities, each containing between 5 and 7 non-key attributes.
+- **Relational Integrity:** Implements 11 Foreign Key constraints linking customers, orders, order items, products, categories, suppliers, shipments, reviews, payments, and product images.
 - **Audit Logging:** An additional audit log table tracks data modifications (INSERT, UPDATE, DELETE) for enterprise observability.
 - **Modern Responsive UI:** Clean Bootstrap 5 dashboard with dynamic forms (textboxes, textareas, checkboxes, radio buttons, dropdowns).
 - **Advanced Capabilities:** File upload for product imagery, session authentication, CSV export, live stock alerts, and Chart.js analytics.
@@ -27,13 +27,16 @@ A comprehensive, relational database web application built for the **Database Sy
 | `order_items` | Individual line items per transaction | `item_id` (PK) | `order_id`, `product_id` |
 | `shipments` | Delivery tracking and courier status | `shipment_id` (PK) | `order_id` ➔ `orders` |
 | `reviews` | Customer ratings (1-5 stars) and feedback | `review_id` (PK) | `product_id`, `customer_id` |
+| `payments` | Payments recorded against orders | `payment_id` (PK) | (`order_id`, `customer_id`) ➔ `orders`, `customer_id` ➔ `customers` |
+| `product_images` | Product images stored as BYTEA (Extra Table) | `image_id` (PK) | `product_id` ➔ `products` |
+| `users` | Application accounts and roles (Extra Table) | `user_id` (PK) | - |
 | `audit_logs` | System change tracking (Extra Table) | `log_id` (PK) | - |
 
 ---
 
 ## 🛠️ Tech Stack
 
-- **Backend:** Python 3.14 + Flask (Modular Blueprint Architecture)
+- **Backend:** Python 3.12 (Docker image) + Flask (Modular Blueprint Architecture)
 - **Database:** PostgreSQL 16 (Containerized via Docker Compose)
 - **Database Driver:** `psycopg2-binary` (Raw SQL, connection pooling)
 - **Frontend:** Jinja2, HTML5, Bootstrap 5, JavaScript, Chart.js
@@ -150,7 +153,7 @@ docker compose exec retail_web python tests/verify_app.py --live-db
 
 | Member | Assigned Tables | Foreign Key Included |
 | :--- | :--- | :---: |
-| **Member 1** | `customers`, `orders` | ✅ (`customer_id`) |
-| **Member 2** | `categories`, `products` | ✅ (`category_id`, `supplier_id`) |
-| **Member 3** | `suppliers`, `shipments` | ✅ (`order_id`) |
-| **Member 4** | `order_items`, `reviews` | ✅ (`order_id`, `product_id`, `customer_id`) |
+| **Ozan Şahingöz** (`Ozian12125`, `sahingoz23`) | `customers`, `orders` | ✅ (`customer_id`) |
+| **Çağdaş Candan** (`littleketto`) | `products`, `shipments`, `order_items` | ✅ (`category_id`, `supplier_id`, `order_id`, `product_id`) |
+| **Özkan Öztürk** (`ozturkom22`) | `suppliers`, `reviews` | ✅ (`product_id`, `customer_id`) |
+| **Emirhan Ulu** (`ulue23`) | `categories`, `payments` | ✅ (`order_id`, `customer_id`) |

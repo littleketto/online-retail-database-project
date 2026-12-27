@@ -1,3 +1,5 @@
+# Owner: Ozan Şahingöz (Ozian12125, sahingoz23)
+# Contributors: Çağdaş Candan (littleketto), Emirhan Ulu (ulue23)
 """
 Online Retail II dataset seeder.
 

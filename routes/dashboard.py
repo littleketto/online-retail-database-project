@@ -1,3 +1,5 @@
+# Owner: Emirhan Ulu (ulue23)
+# Contributors: Çağdaş Candan (littleketto)
 from datetime import date
 
 from flask import Blueprint, jsonify, render_template, request

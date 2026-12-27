@@ -1,3 +1,5 @@
+# Owner: Emirhan Ulu (ulue23)
+# Contributors: Çağdaş Candan (littleketto)
 from collections import deque
 from functools import wraps
 import math

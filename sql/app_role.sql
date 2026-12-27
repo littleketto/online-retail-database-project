@@ -1,3 +1,4 @@
+-- Owner: Emirhan Ulu (ulue23)
 -- =========================================================
 -- Least-privilege application role (PostgreSQL 16, psql only)
 --
