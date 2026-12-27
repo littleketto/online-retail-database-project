@@ -15,7 +15,7 @@ CREATE TABLE IF NOT EXISTS customers (
     phone              VARCHAR(30),
     city               VARCHAR(60),
     country            VARCHAR(60)  NOT NULL,
-    registration_date  TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    registration_date  TIMESTAMPTZ  NOT NULL DEFAULT CURRENT_TIMESTAMP,
     CONSTRAINT ck_customers_first_name CHECK (length(trim(first_name)) > 0),
     CONSTRAINT ck_customers_last_name CHECK (length(trim(last_name)) > 0),
     CONSTRAINT ck_customers_email CHECK (email ~ '^[^@\s]+@[^@\s]+\.[^@\s]+$'),
@@ -26,7 +26,8 @@ CREATE TABLE IF NOT EXISTS orders (
     order_id          SERIAL PRIMARY KEY,
     customer_id       INTEGER        NOT NULL REFERENCES customers(customer_id) ON DELETE RESTRICT,
     invoice_no        VARCHAR(20)    NOT NULL UNIQUE,
-    order_date        TIMESTAMP      NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    order_date        TIMESTAMPTZ    NOT NULL DEFAULT CURRENT_TIMESTAMP
+                      CHECK (order_date >= '2000-01-01' AND order_date <= '2100-01-01'),
     order_status      VARCHAR(20)    NOT NULL DEFAULT 'Pending'
                       CHECK (order_status IN ('Pending', 'Processing', 'Shipped', 'Delivered', 'Cancelled')),
     payment_method    VARCHAR(30)    NOT NULL
@@ -115,7 +116,8 @@ CREATE TABLE IF NOT EXISTS shipments (
     carrier_name        VARCHAR(50)   NOT NULL
                         CHECK (carrier_name IN ('DHL', 'FedEx', 'UPS', 'Royal Mail')),
     tracking_number     VARCHAR(50)   NOT NULL UNIQUE,
-    shipping_date       DATE          NOT NULL,
+    shipping_date       DATE          NOT NULL
+                        CHECK (shipping_date >= '2000-01-01' AND shipping_date <= '2100-01-01'),
     estimated_delivery  DATE,
     shipping_cost       NUMERIC(8, 2) NOT NULL DEFAULT 0.00 CHECK (shipping_cost >= 0),
     shipment_status     VARCHAR(30)   NOT NULL DEFAULT 'Preparing'
@@ -135,7 +137,7 @@ CREATE TABLE IF NOT EXISTS reviews (
     rating        INTEGER      NOT NULL CHECK (rating BETWEEN 1 AND 5),
     review_title  VARCHAR(100) NOT NULL,
     review_text   TEXT         NOT NULL,
-    review_date   TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    review_date   TIMESTAMPTZ  NOT NULL DEFAULT CURRENT_TIMESTAMP,
     is_approved   BOOLEAN      NOT NULL DEFAULT TRUE,
     CONSTRAINT ck_reviews_review_title CHECK (length(trim(review_title)) > 0),
     CONSTRAINT ck_reviews_review_text CHECK (length(trim(review_text)) > 0),
@@ -149,7 +151,7 @@ CREATE TABLE IF NOT EXISTS payments (
     order_id        INTEGER        NOT NULL,
     customer_id     INTEGER        NOT NULL REFERENCES customers(customer_id) ON DELETE RESTRICT,
     transaction_ref VARCHAR(60)    NOT NULL UNIQUE,
-    payment_date    TIMESTAMP      NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    payment_date    TIMESTAMPTZ    NOT NULL DEFAULT CURRENT_TIMESTAMP,
     amount          NUMERIC(10, 2) NOT NULL CHECK (amount >= 0),
     currency        VARCHAR(10)    NOT NULL DEFAULT 'GBP',
     payment_status VARCHAR(20)    NOT NULL DEFAULT 'Completed'
@@ -234,7 +236,7 @@ CREATE TABLE IF NOT EXISTS audit_logs (
                 CHECK (operation IN ('INSERT', 'UPDATE', 'DELETE')),
     record_id   INTEGER,
     changed_by  VARCHAR(50) DEFAULT CURRENT_USER,
-    changed_at  TIMESTAMP   NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    changed_at  TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     details     TEXT
 );
 
@@ -251,7 +253,7 @@ CREATE TABLE IF NOT EXISTS product_images (
                 CHECK (mime_type IN ('image/png', 'image/jpeg', 'image/webp')),
     file_size   INTEGER      NOT NULL CHECK (file_size > 0 AND file_size <= 5242880),
     image_data  BYTEA        NOT NULL,
-    uploaded_at TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP
+    uploaded_at TIMESTAMPTZ  NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
 -- Upgrade databases whose products still name a second copy of the image on disk.
@@ -344,7 +346,7 @@ CREATE TABLE IF NOT EXISTS users (
     password_hash  VARCHAR(255) NOT NULL,
     role           VARCHAR(20)  NOT NULL DEFAULT 'staff'
                    CHECK (role IN ('admin', 'staff', 'viewer')),
-    created_at     TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    created_at     TIMESTAMPTZ  NOT NULL DEFAULT CURRENT_TIMESTAMP,
     session_version INTEGER     NOT NULL DEFAULT 1,
     CONSTRAINT ck_users_username CHECK (length(trim(username)) > 0),
     CONSTRAINT ck_users_email CHECK (email ~ '^[^@\s]+@[^@\s]+\.[^@\s]+$')
@@ -610,13 +612,76 @@ BEGIN
 
     RETURN NEW;
 END;
-$$ LANGUAGE plpgsql;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp;
 
 DROP TRIGGER IF EXISTS trg_order_items_sync_total ON order_items;
 CREATE TRIGGER trg_order_items_sync_total
 AFTER INSERT OR UPDATE OR DELETE ON order_items
 FOR EACH ROW
 EXECUTE FUNCTION fn_sync_order_total();
+
+-- =========================================================
+-- PL/pgSQL Trigger: Enforce order status lifecycle & payment caps (A6)
+-- =========================================================
+
+CREATE OR REPLACE FUNCTION fn_check_order_status_transition()
+RETURNS TRIGGER AS $$
+BEGIN
+    IF OLD.order_status = NEW.order_status THEN
+        RETURN NEW;
+    END IF;
+    IF OLD.order_status IN ('Delivered', 'Cancelled') AND NEW.order_status <> 'Cancelled' THEN
+        RAISE EXCEPTION 'Invalid order status transition from % to %', OLD.order_status, NEW.order_status
+            USING ERRCODE = 'check_violation';
+    END IF;
+    IF OLD.order_status = 'Shipped' AND NEW.order_status IN ('Pending', 'Processing') THEN
+        RAISE EXCEPTION 'Invalid order status transition from % to %', OLD.order_status, NEW.order_status
+            USING ERRCODE = 'check_violation';
+    END IF;
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+DROP TRIGGER IF EXISTS trg_orders_status_transition ON orders;
+CREATE TRIGGER trg_orders_status_transition
+BEFORE UPDATE OF order_status ON orders
+FOR EACH ROW
+EXECUTE FUNCTION fn_check_order_status_transition();
+
+CREATE OR REPLACE FUNCTION fn_check_payment_total()
+RETURNS TRIGGER AS $$
+DECLARE
+    v_order_total NUMERIC(12, 2);
+    v_other_paid  NUMERIC(12, 2);
+BEGIN
+    IF NEW.payment_status NOT IN ('Completed', 'Pending') THEN
+        RETURN NEW;
+    END IF;
+    SELECT total_amount INTO v_order_total FROM orders WHERE order_id = NEW.order_id;
+    SELECT COALESCE(SUM(amount), 0.00) INTO v_other_paid
+    FROM payments
+    WHERE order_id = NEW.order_id
+      AND payment_status IN ('Completed', 'Pending')
+      AND (TG_OP = 'INSERT' OR payment_id <> NEW.payment_id);
+    IF (v_other_paid + NEW.amount) > v_order_total THEN
+        RAISE EXCEPTION 'Active payments (%) exceed order total (%)', (v_other_paid + NEW.amount), v_order_total
+            USING ERRCODE = 'check_violation';
+    END IF;
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+DROP TRIGGER IF EXISTS trg_payments_check_total ON payments;
+CREATE TRIGGER trg_payments_check_total
+BEFORE INSERT OR UPDATE ON payments
+FOR EACH ROW
+EXECUTE FUNCTION fn_check_payment_total();
+
+-- Case-insensitive unique indexes (A10)
+CREATE UNIQUE INDEX IF NOT EXISTS uq_products_stock_code_lower ON products (LOWER(stock_code));
+CREATE UNIQUE INDEX IF NOT EXISTS uq_categories_name_lower ON categories (LOWER(category_name));
+CREATE UNIQUE INDEX IF NOT EXISTS uq_suppliers_company_lower ON suppliers (LOWER(company_name));
+CREATE UNIQUE INDEX IF NOT EXISTS uq_users_email_lower ON users (LOWER(email));
 
 -- =========================================================
 -- PL/pgSQL Trigger: Write one audit_logs entry per changed row,

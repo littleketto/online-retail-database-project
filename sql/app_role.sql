@@ -36,9 +36,14 @@ GRANT CONNECT ON DATABASE :"DBNAME" TO :"app_user";
 GRANT USAGE ON SCHEMA public TO :"app_user";
 
 GRANT SELECT, INSERT, UPDATE, DELETE ON
-    customers, orders, suppliers, categories, products, order_items,
+    customers, suppliers, categories, products, order_items,
     shipments, reviews, payments, product_images, users
 TO :"app_user";
+
+-- orders.total_amount is maintained exclusively by fn_sync_order_total() (SECURITY DEFINER)
+GRANT SELECT, INSERT, DELETE ON orders TO :"app_user";
+GRANT UPDATE (customer_id, invoice_no, order_date, order_status, payment_method, shipping_address)
+    ON orders TO :"app_user";
 
 -- The audit trail is read-only for the application; fn_audit_log() runs as SECURITY DEFINER
 -- so retail_app cannot forge audit_logs rows directly.
