@@ -3,6 +3,7 @@ import hmac
 import secrets
 
 from flask import Flask, abort, current_app, jsonify, render_template, request, session
+from werkzeug.middleware.proxy_fix import ProxyFix
 
 from config import Config
 from db import close_pool
@@ -93,10 +94,33 @@ def register_error_handlers(app: Flask) -> None:
         return render_template("errors/500.html"), 500
 
 
+def add_security_headers(response):
+    """Attach baseline HTTP security headers to every response."""
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    response.headers.setdefault(
+        "Content-Security-Policy",
+        "default-src 'self'; "
+        "script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; "
+        "style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; "
+        "font-src 'self' https://cdn.jsdelivr.net; "
+        "img-src 'self' data: blob:; "
+        "frame-ancestors 'none'; "
+        "base-uri 'self'; "
+        "form-action 'self'",
+    )
+    return response
+
+
 def create_app(config_class=Config) -> Flask:
     """Create and configure the Flask application instance."""
     app = Flask(__name__)
     app.config.from_object(config_class)
+
+    proxy_count = app.config.get("TRUSTED_PROXY_COUNT", 0)
+    if proxy_count > 0:
+        app.wsgi_app = ProxyFix(app.wsgi_app, x_for=proxy_count, x_proto=proxy_count, x_host=proxy_count)
 
     atexit.register(close_pool)
 
@@ -105,6 +129,7 @@ def create_app(config_class=Config) -> Flask:
     # Registered first, so they run before the login check of the auth blueprint.
     app.before_request(reject_nul_characters)
     app.before_request(verify_csrf_token)
+    app.after_request(add_security_headers)
     register_blueprints(app)
     register_error_handlers(app)
 

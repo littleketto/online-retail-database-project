@@ -632,8 +632,11 @@ EXECUTE FUNCTION fn_sync_order_total();
 CREATE OR REPLACE FUNCTION fn_audit_log()
 RETURNS TRIGGER AS $$
 DECLARE
-    -- Secrets and binary data: only the fact that they changed is logged
-    v_hidden  CONSTANT TEXT[] := ARRAY['password_hash', 'image_data'];
+    -- Secrets, binary data, and personal contact fields: only the fact that they changed is logged
+    v_hidden  CONSTANT TEXT[] := ARRAY[
+        'password_hash', 'image_data',
+        'email', 'phone', 'contact_email', 'contact_phone', 'shipping_address'
+    ];
     v_old     JSONB;
     v_new     JSONB;
     v_details JSONB;
@@ -664,7 +667,7 @@ BEGIN
     );
     RETURN NULL;  -- ignored for AFTER triggers
 END;
-$$ LANGUAGE plpgsql;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp;
 
 DROP TRIGGER IF EXISTS trg_audit_customers ON customers;
 CREATE TRIGGER trg_audit_customers

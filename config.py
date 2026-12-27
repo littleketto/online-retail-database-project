@@ -58,6 +58,10 @@ class Config:
     # Browsers must not attach the session cookie to cross-site POSTs or expose it to scripts
     SESSION_COOKIE_SAMESITE = "Lax"
     SESSION_COOKIE_HTTPONLY = True
+    # Enable when serving over HTTPS (e.g. behind a TLS-terminating reverse proxy)
+    SESSION_COOKIE_SECURE = os.getenv("SESSION_COOKIE_SECURE", "False").strip().lower() in ("true", "1", "yes")
+    # Number of trusted reverse proxies in front of Flask (0 when accessed directly on localhost)
+    TRUSTED_PROXY_COUNT = max(0, int(os.getenv("TRUSTED_PROXY_COUNT", "0") or "0"))
     # Only the tests turn this off
     CSRF_ENABLED = True
 

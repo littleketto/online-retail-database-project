@@ -40,9 +40,9 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON
     shipments, reviews, payments, product_images, users
 TO :"app_user";
 
--- The audit trail is append-only for the application. fn_audit_log() writes it with the
--- rights of the role that changed the row, so INSERT is required.
-GRANT SELECT, INSERT ON audit_logs TO :"app_user";
+-- The audit trail is read-only for the application; fn_audit_log() runs as SECURITY DEFINER
+-- so retail_app cannot forge audit_logs rows directly.
+GRANT SELECT ON audit_logs TO :"app_user";
 
 GRANT SELECT ON
     v_customer_lifetime_value, v_product_performance, v_supplier_overview
