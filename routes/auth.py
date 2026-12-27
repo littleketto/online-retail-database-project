@@ -33,6 +33,10 @@ MIN_PASSWORD_LEN = 8
 MIN_ADMIN_PASSWORD_LEN = 12
 LOGIN_MAX_ATTEMPTS = 10
 LOGIN_WINDOW_SECONDS = 60
+REGISTER_MAX_ATTEMPTS = 5
+REGISTER_WINDOW_SECONDS = 300
+# Equalize timing on unknown usernames during login so response latency cannot enumerate accounts.
+_DUMMY_PASSWORD_HASH = generate_password_hash("dummy-timing-equalizer-password")
 VALID_ROLES = ("admin", "staff", "viewer")
 # Names nobody may self-register, in lowercase; create-admin may still use them.
 RESERVED_USERNAMES = {
@@ -143,6 +147,7 @@ class SlidingWindowRateLimiter:
 
 
 login_limiter = SlidingWindowRateLimiter(LOGIN_MAX_ATTEMPTS, LOGIN_WINDOW_SECONDS)
+register_limiter = SlidingWindowRateLimiter(REGISTER_MAX_ATTEMPTS, REGISTER_WINDOW_SECONDS)
 
 
 def _is_safe_redirect_url(target: str) -> bool:
@@ -357,12 +362,19 @@ def login():
     next_url = request.args.get("next") or request.form.get("next") or ""
 
     if request.method == "POST":
+        retry_after = register_limiter.hit((request.remote_addr or "").strip())
+        if retry_after:
+            flash(f"Too many registration attempts. Try again in {retry_after} seconds.", "danger")
+            page = render_template("auth/register.html", form_data={}, errors={})
+            return page, 429, {"Retry-After": str(retry_after)}
+
         username = (request.form.get("username") or "").strip()
         password = request.form.get("password") or ""
 
-        # Successful logins count too: otherwise logging in to an own account between
-        # guesses would reset the limit.
-        retry_after = login_limiter.hit(request.remote_addr or "")
+        # Key by both IP and username so one client behind a shared NAT/Docker IP
+        # cannot lock out other accounts.
+        rate_key = f"{(request.remote_addr or '').strip()}:{username.lower()}"
+        retry_after = login_limiter.hit(rate_key)
         if retry_after:
             flash(f"Too many login attempts. Try again in {retry_after} seconds.", "danger")
             page = render_template("auth/login.html", username=username, next_url=next_url)
@@ -374,7 +386,10 @@ def login():
             flash("Login is unavailable because the user database cannot be reached.", "danger")
             return render_template("auth/login.html", username=username, next_url=next_url), 503
 
-        if db_user is not None and check_password_hash(db_user["password_hash"], password):
+        if db_user is None:
+            # Always run a hash check to prevent username enumeration via response timing.
+            check_password_hash(_DUMMY_PASSWORD_HASH, password)
+        elif check_password_hash(db_user["password_hash"], password):
             _set_user_session(
                 db_user["username"],
                 user_id=db_user["user_id"],
@@ -399,6 +414,12 @@ def register():
         return redirect("/")
 
     if request.method == "POST":
+        retry_after = register_limiter.hit((request.remote_addr or "").strip())
+        if retry_after:
+            flash(f"Too many registration attempts. Try again in {retry_after} seconds.", "danger")
+            page = render_template("auth/register.html", form_data={}, errors={})
+            return page, 429, {"Retry-After": str(retry_after)}
+
         username = (request.form.get("username") or "").strip()
         email = (request.form.get("email") or "").strip().lower()
         password = request.form.get("password") or ""
@@ -570,7 +591,7 @@ def delete_user(user_id: int):
     return redirect(url_for("auth.manage_users"))
 
 
-@auth_bp.route("/logout", methods=["POST", "GET"])
+@auth_bp.route("/logout", methods=["POST"])
 def logout():
     """Clear the current user session and redirect to login."""
     was_logged_in = session.get("admin_logged_in", False)

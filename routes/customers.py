@@ -2,7 +2,7 @@
 import re
 from math import ceil
 
-from flask import Blueprint, abort, flash, redirect, render_template, request, url_for
+from flask import Blueprint, abort, flash, redirect, render_template, request, session, url_for
 from psycopg2 import DataError, errors
 
 from db import execute_query, fetch_all, fetch_one
@@ -205,6 +205,21 @@ def validate_customer_form(form, exclude_id=None):
 # Routes
 # ---------------------------------------------------------------------------
 
+def _mask_customer_pii(row: dict) -> dict:
+    """Mask personal contact fields (email, phone) for viewer accounts."""
+    if session.get("user_role") != "viewer":
+        return row
+    masked = dict(row)
+    email = masked.get("email") or ""
+    if "@" in email:
+        local, domain = email.split("@", 1)
+        masked["email"] = f"{local[:1]}***@{domain}"
+    phone = masked.get("phone") or ""
+    if phone:
+        masked["phone"] = f"***{phone[-2:]}" if len(phone) >= 2 else "***"
+    return masked
+
+
 @customers_bp.route("/")
 def list_customers():
     """Paginated, searchable and sortable customer list."""
@@ -217,9 +232,11 @@ def list_customers():
     total_pages = max(1, ceil(total / CUSTOMERS_PER_PAGE))
     page = min(max(request.args.get("page", 1, type=int), 1), total_pages)
 
+    customers = [_mask_customer_pii(c) for c in search_customers(search, page, CUSTOMERS_PER_PAGE, sort)]
+
     return render_template(
         "customers/list.html",
-        customers=search_customers(search, page, CUSTOMERS_PER_PAGE, sort),
+        customers=customers,
         search=search,
         sort=sort,
         sort_options=SORT_OPTIONS,
@@ -326,7 +343,7 @@ def customer_detail(customer_id: int):
 
     return render_template(
         "customers/detail.html",
-        customer=customer,
+        customer=_mask_customer_pii(customer),
         stats=fetch_one(CUSTOMER_STATS_SQL, (customer_id,)),
         orders=fetch_all(CUSTOMER_ORDERS_SQL, (customer_id,)),
     )
