@@ -82,7 +82,8 @@ GET_ORDER_ITEM_SQL = (
 LIST_PRODUCT_OPTIONS_SQL = (
     "SELECT product_id, stock_code, product_name, unit_price, stock_quantity "
     "FROM products "
-    "ORDER BY product_name ASC"
+    "ORDER BY product_name ASC "
+    "LIMIT 200"
 )
 
 LIST_ORDER_OPTIONS_SQL = (

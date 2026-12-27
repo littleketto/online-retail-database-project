@@ -1,9 +1,29 @@
 """Advanced SQL analytics module: Window Functions, CTEs, HAVING, and Subqueries."""
+import threading
+import time
+
 from flask import Blueprint, render_template, request
 
 from db import fetch_all
 
 analytics_bp = Blueprint("analytics", __name__, url_prefix="/analytics")
+
+ANALYTICS_CACHE_TTL_SECONDS = 30.0
+_analytics_cache = {}
+_analytics_cache_lock = threading.Lock()
+
+
+def _cached_analytics(key, loader):
+    """Short-lived TTL cache for heavy analytics aggregations (C4)."""
+    now = time.monotonic()
+    with _analytics_cache_lock:
+        entry = _analytics_cache.get(key)
+        if entry is not None and entry[0] > now:
+            return entry[1]
+    value = loader()
+    with _analytics_cache_lock:
+        _analytics_cache[key] = (now + ANALYTICS_CACHE_TTL_SECONDS, value)
+    return value
 
 
 # ---------------------------------------------------------------------------
@@ -167,10 +187,12 @@ def analytics_index():
     except ValueError:
         min_orders = 1
 
-    top_customers = get_top_customers_ranked(limit=10)
-    monthly_cumulative = get_monthly_cumulative_revenue()
-    category_performance = get_category_performance(min_orders=min_orders)
-    above_avg_products = get_above_average_products(limit=12)
+    top_customers = _cached_analytics(("top_customers", 10), lambda: get_top_customers_ranked(limit=10))
+    monthly_cumulative = _cached_analytics(("monthly_cumulative",), get_monthly_cumulative_revenue)
+    category_performance = _cached_analytics(
+        ("category_performance", min_orders), lambda: get_category_performance(min_orders=min_orders)
+    )
+    above_avg_products = _cached_analytics(("above_avg_products", 12), lambda: get_above_average_products(limit=12))
 
     return render_template(
         "analytics/index.html",

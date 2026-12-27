@@ -61,17 +61,22 @@ def _get_monthly_sales(start_date=None, end_date=None) -> list:
     """Return monthly revenue and order counts for non-cancelled orders."""
     rows = fetch_all(
         """
-        SELECT
-            TO_CHAR(DATE_TRUNC('month', order_date), 'YYYY-MM') AS month,
-            COALESCE(SUM(total_amount), 0) AS revenue,
-            COUNT(*) AS order_count
-        FROM orders
-        WHERE order_status <> 'Cancelled'
-          AND (%s IS NULL OR order_date >= %s::date)
-          AND (%s IS NULL OR order_date < (%s::date + INTERVAL '1 day'))
-        GROUP BY DATE_TRUNC('month', order_date)
-        ORDER BY DATE_TRUNC('month', order_date) ASC
-        LIMIT 24
+        SELECT month, revenue, order_count
+        FROM (
+            SELECT
+                DATE_TRUNC('month', order_date) AS month_start,
+                TO_CHAR(DATE_TRUNC('month', order_date), 'YYYY-MM') AS month,
+                COALESCE(SUM(total_amount), 0) AS revenue,
+                COUNT(*) AS order_count
+            FROM orders
+            WHERE order_status <> 'Cancelled'
+              AND (%s IS NULL OR order_date >= %s::date)
+              AND (%s IS NULL OR order_date < (%s::date + INTERVAL '1 day'))
+            GROUP BY DATE_TRUNC('month', order_date)
+            ORDER BY month_start DESC
+            LIMIT 24
+        ) AS recent_months
+        ORDER BY month_start ASC
         """,
         (start_date, start_date, end_date, end_date),
     )

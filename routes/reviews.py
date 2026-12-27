@@ -86,13 +86,15 @@ GET_REVIEW_SQL = (
 LIST_PRODUCT_OPTIONS_SQL = (
     "SELECT product_id, stock_code, product_name "
     "FROM products "
-    "ORDER BY product_name ASC, product_id ASC"
+    "ORDER BY product_name ASC, product_id ASC "
+    "LIMIT 200"
 )
 
 LIST_CUSTOMER_OPTIONS_SQL = (
     "SELECT customer_id, first_name, last_name, country "
     "FROM customers "
-    "ORDER BY last_name ASC, first_name ASC, customer_id ASC"
+    "ORDER BY last_name ASC, first_name ASC, customer_id ASC "
+    "LIMIT 200"
 )
 
 PRODUCT_EXISTS_SQL = "SELECT product_id FROM products WHERE product_id = %s"

@@ -41,18 +41,28 @@ COUNT_ORDERS_SQL = (
     "WHERE " + ORDER_FILTER
 )
 
-# One row per order with its customer and aggregated item totals
+# Select the 20-row page first, then aggregate order_items only for those rows via LATERAL (C1).
 LIST_ORDERS_SQL = (
-    "SELECT o.order_id, o.invoice_no, o.order_date, o.order_status, o.payment_method, o.total_amount, "
-    "c.customer_id, c.first_name, c.last_name, c.country, "
-    "COUNT(oi.item_id) AS item_count, COALESCE(SUM(oi.quantity), 0) AS unit_count "
-    "FROM orders o "
-    "JOIN customers c ON c.customer_id = o.customer_id "
-    "LEFT JOIN order_items oi ON oi.order_id = o.order_id "
-    "WHERE " + ORDER_FILTER + " "
-    "GROUP BY o.order_id, c.customer_id "
-    "ORDER BY o.order_date DESC, o.order_id DESC "
-    "LIMIT %(limit)s OFFSET %(offset)s"
+    "SELECT page.order_id, page.invoice_no, page.order_date, page.order_status, "
+    "page.payment_method, page.total_amount, "
+    "page.customer_id, page.first_name, page.last_name, page.country, "
+    "COALESCE(items.item_count, 0) AS item_count, "
+    "COALESCE(items.unit_count, 0) AS unit_count "
+    "FROM ( "
+    "    SELECT o.order_id, o.invoice_no, o.order_date, o.order_status, o.payment_method, o.total_amount, "
+    "           c.customer_id, c.first_name, c.last_name, c.country "
+    "    FROM orders o "
+    "    JOIN customers c ON c.customer_id = o.customer_id "
+    "    WHERE " + ORDER_FILTER + " "
+    "    ORDER BY o.order_date DESC, o.order_id DESC "
+    "    LIMIT %(limit)s OFFSET %(offset)s "
+    ") AS page "
+    "LEFT JOIN LATERAL ( "
+    "    SELECT COUNT(oi.item_id) AS item_count, COALESCE(SUM(oi.quantity), 0) AS unit_count "
+    "    FROM order_items oi "
+    "    WHERE oi.order_id = page.order_id "
+    ") AS items ON TRUE "
+    "ORDER BY page.order_date DESC, page.order_id DESC"
 )
 
 STATUS_SUMMARY_SQL = (
@@ -84,7 +94,7 @@ ORDER_SHIPMENTS_SQL = (
 
 CUSTOMER_OPTIONS_SQL = (
     "SELECT customer_id, first_name, last_name, city, country "
-    "FROM customers ORDER BY last_name, first_name, customer_id"
+    "FROM customers ORDER BY last_name, first_name, customer_id LIMIT 200"
 )
 
 CUSTOMER_EXISTS_SQL = "SELECT customer_id FROM customers WHERE customer_id = %s"
