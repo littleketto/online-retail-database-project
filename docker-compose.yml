@@ -26,7 +26,7 @@ services:
       retries: 5
 
   pgadmin:
-    image: dpage/pgadmin4:latest
+    image: dpage/pgadmin4:8.14
     container_name: retail_pgadmin
     restart: unless-stopped
     environment:
@@ -39,13 +39,12 @@ services:
         condition: service_healthy
 
   retail_web:
-    image: python:3.12-slim
+    build: .
     container_name: retail_web
     working_dir: /app
-    command: sh -c "pip install --no-cache-dir -r requirements.txt && python -m flask --app app run --host=0.0.0.0 --port=5000"
     environment:
       FLASK_SECRET_KEY: ${FLASK_SECRET_KEY:?FLASK_SECRET_KEY must be set in .env}
-      # Never expose the Werkzeug debugger on 0.0.0.0, even if .env enables debug
+      # Never expose the Werkzeug debugger, even if .env enables debug
       FLASK_DEBUG: "0"
       POSTGRES_HOST: postgres
       POSTGRES_PORT: "5432"
@@ -56,7 +55,7 @@ services:
       DB_POOL_MAX: ${DB_POOL_MAX:-10}
       DB_POOL_TIMEOUT: ${DB_POOL_TIMEOUT:-30}
     ports:
-      - "5000:5000"
+      - "127.0.0.1:5000:5000"
     volumes:
       - .:/app
     depends_on:

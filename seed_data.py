@@ -263,7 +263,7 @@ COUNTRY_DIAL_CODES = {
 }
 
 
-def generate_customer_seed(rows: list, limit: int = 750, seed: int = RANDOM_SEED) -> list:
+def generate_customer_seed(rows: list, limit: int = 1000, seed: int = RANDOM_SEED) -> list:
     """
     Extract unique customers from cleaned dataset rows and return (query, params)
     pairs with deterministic, realistic contact details.
@@ -360,7 +360,7 @@ def generate_product_seed(
     rows: list,
     category_ids: dict,
     supplier_ids: list,
-    limit: int = 750,
+    limit: int = 1000,
     seed: int = RANDOM_SEED,
 ) -> list:
     """
@@ -448,7 +448,7 @@ def generate_order_seed(
     rows: list,
     customers: dict,
     product_codes: set,
-    max_orders: int = 2500,
+    max_orders: int = 3000,
     seed: int = RANDOM_SEED,
 ) -> list:
     """
