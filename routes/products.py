@@ -141,6 +141,7 @@ PRODUCT_ORDER_ITEM_COUNT_SQL = (
 LIST_CATEGORY_OPTIONS_SQL = (
     "SELECT category_id, category_name, department "
     "FROM categories "
+    "WHERE is_active = TRUE OR category_id = %s "
     "ORDER BY department ASC, display_order ASC, category_name ASC"
 )
 
@@ -159,12 +160,13 @@ INSERT_PRODUCT_SQL = (
     "RETURNING product_id"
 )
 
+# Stock quantity is intentionally excluded here so general edits cannot overwrite
+# concurrent sales; use the atomic /products/<id>/stock endpoint for stock changes.
 UPDATE_PRODUCT_SQL = (
     "UPDATE products SET "
     "category_id = %(category_id)s, supplier_id = %(supplier_id)s, "
     "stock_code = %(stock_code)s, product_name = %(product_name)s, "
-    "description = %(description)s, unit_price = %(unit_price)s, "
-    "stock_quantity = %(stock_quantity)s "
+    "description = %(description)s, unit_price = %(unit_price)s "
     "WHERE product_id = %(product_id)s"
 )
 
@@ -242,9 +244,9 @@ def list_product_recent_orders(product_id: int) -> list:
     return fetch_all(PRODUCT_RECENT_ORDERS_SQL, (product_id,))
 
 
-def list_category_options() -> list:
-    """Return all categories ordered for dropdown selectors."""
-    return fetch_all(LIST_CATEGORY_OPTIONS_SQL)
+def list_category_options(include_category_id: int = None) -> list:
+    """Return active categories ordered for dropdown selectors (plus include_category_id if given)."""
+    return fetch_all(LIST_CATEGORY_OPTIONS_SQL, (include_category_id,))
 
 
 def list_supplier_options() -> list:
@@ -538,7 +540,7 @@ def edit_product(product_id: int):
     if product is None:
         abort(404)
 
-    categories = list_category_options()
+    categories = list_category_options(include_category_id=product["category_id"])
     suppliers = list_supplier_options()
 
     if request.method == "POST":
@@ -566,8 +568,7 @@ def edit_product(product_id: int):
                 flash(INVALID_VALUE_MESSAGE, "danger")
             else:
                 flash(
-                    f"Product #{product_id} ({data['product_name']}) updated "
-                    f"(stock: {data['stock_quantity']}).",
+                    f"Product #{product_id} ({data['product_name']}) updated.",
                     "success",
                 )
                 return redirect(url_for("products.list_products"))

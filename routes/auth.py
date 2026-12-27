@@ -22,7 +22,7 @@ import psycopg2
 from psycopg2 import errors
 from werkzeug.security import check_password_hash, generate_password_hash
 
-from db import execute_query, fetch_all, fetch_one
+from db import execute_query, fetch_all, fetch_one, transaction
 
 # cli_group=None exposes the command as `flask create-admin`, not `flask auth create-admin`.
 auth_bp = Blueprint("auth", __name__, cli_group=None)
@@ -549,18 +549,23 @@ def update_user_role(user_id: int):
         flash("Select a valid role (admin, staff, or viewer).", "danger")
         return redirect(url_for("auth.manage_users"))
 
-    target = fetch_one(GET_USER_BY_ID_SQL, (user_id,))
-    if target is None:
-        flash(f"User #{user_id} does not exist.", "warning")
-        return redirect(url_for("auth.manage_users"))
+    with transaction() as cur:
+        # Lock all admin rows in deterministic user_id order to prevent concurrent last-admin demotion.
+        cur.execute("SELECT user_id FROM users WHERE role = 'admin' ORDER BY user_id FOR UPDATE")
+        admin_ids = [row["user_id"] for row in cur.fetchall()]
 
-    if target["role"] == "admin" and new_role != "admin":
-        admin_count = fetch_one(COUNT_ADMINS_SQL)["total"]
-        if admin_count <= 1:
+        cur.execute(GET_USER_BY_ID_SQL, (user_id,))
+        target = cur.fetchone()
+        if target is None:
+            flash(f"User #{user_id} does not exist.", "warning")
+            return redirect(url_for("auth.manage_users"))
+
+        if target["role"] == "admin" and new_role != "admin" and len(admin_ids) <= 1:
             flash("Cannot demote the last remaining administrator account.", "danger")
             return redirect(url_for("auth.manage_users"))
 
-    execute_query(UPDATE_USER_ROLE_SQL, (new_role, user_id))
+        cur.execute(UPDATE_USER_ROLE_SQL, (new_role, user_id))
+
     if session.get("user_id") == user_id:
         session["user_role"] = new_role
     flash(f"Updated '{target['username']}' role to {new_role.upper()}.", "success")
@@ -571,22 +576,27 @@ def update_user_role(user_id: int):
 @role_required("admin")
 def delete_user(user_id: int):
     """Delete a user account while protecting self and the last remaining admin."""
-    target = fetch_one(GET_USER_BY_ID_SQL, (user_id,))
-    if target is None:
-        flash(f"User #{user_id} does not exist.", "warning")
-        return redirect(url_for("auth.manage_users"))
-
     if session.get("user_id") == user_id:
         flash("You cannot delete your own currently logged-in account.", "danger")
         return redirect(url_for("auth.manage_users"))
 
-    if target["role"] == "admin":
-        admin_count = fetch_one(COUNT_ADMINS_SQL)["total"]
-        if admin_count <= 1:
+    with transaction() as cur:
+        # Lock all admin rows in deterministic user_id order to prevent concurrent last-admin deletion.
+        cur.execute("SELECT user_id FROM users WHERE role = 'admin' ORDER BY user_id FOR UPDATE")
+        admin_ids = [row["user_id"] for row in cur.fetchall()]
+
+        cur.execute(GET_USER_BY_ID_SQL, (user_id,))
+        target = cur.fetchone()
+        if target is None:
+            flash(f"User #{user_id} does not exist.", "warning")
+            return redirect(url_for("auth.manage_users"))
+
+        if target["role"] == "admin" and len(admin_ids) <= 1:
             flash("Cannot delete the last remaining administrator account.", "danger")
             return redirect(url_for("auth.manage_users"))
 
-    execute_query(DELETE_USER_SQL, (user_id,))
+        cur.execute(DELETE_USER_SQL, (user_id,))
+
     flash(f"User '{target['username']}' (#{user_id}) was deleted.", "success")
     return redirect(url_for("auth.manage_users"))
 
