@@ -181,9 +181,23 @@ def is_transaction_ref_taken(transaction_ref: str, exclude_id: int = None) -> bo
     ) is not None
 
 
-def list_order_options() -> list:
-    """Return orders for the payment form dropdown."""
-    return fetch_all(LIST_ORDER_OPTIONS_SQL)
+GET_SINGLE_ORDER_OPTION_SQL = (
+    "SELECT o.order_id, o.invoice_no, o.order_status, o.total_amount, "
+    "o.customer_id, c.first_name, c.last_name "
+    "FROM orders o "
+    "JOIN customers c ON c.customer_id = o.customer_id "
+    "WHERE o.order_id = %s"
+)
+
+
+def list_order_options(include_order_id: int = None) -> list:
+    """Return orders for the payment form dropdown, always including include_order_id if given."""
+    options = fetch_all(LIST_ORDER_OPTIONS_SQL)
+    if include_order_id is not None and not any(o["order_id"] == include_order_id for o in options):
+        current_order = fetch_one(GET_SINGLE_ORDER_OPTION_SQL, (include_order_id,))
+        if current_order is not None:
+            options.insert(0, current_order)
+    return options
 
 
 class PaymentRuleError(Exception):
@@ -420,7 +434,7 @@ def edit_payment(payment_id: int):
     if existing is None:
         abort(404)
 
-    orders = list_order_options()
+    orders = list_order_options(include_order_id=existing["order_id"])
 
     if request.method == "POST":
         data, form_errors = validate_payment_form(request.form, exclude_id=payment_id)

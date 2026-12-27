@@ -266,12 +266,18 @@ def validate_order_form(form):
 
     order_date = (form.get("order_date") or "").strip()
     try:
-        data["order_date"] = datetime.fromisoformat(order_date) if order_date else datetime.now().replace(microsecond=0)
+        parsed_date = datetime.fromisoformat(order_date) if order_date else datetime.now().replace(microsecond=0)
+        if not (2000 <= parsed_date.year <= 2100):
+            form_errors["order_date"] = "Order date must be between 2000 and 2100."
+            data["order_date"] = order_date
+        else:
+            data["order_date"] = parsed_date
     except ValueError:
         form_errors["order_date"] = "Enter a valid date and time."
         data["order_date"] = order_date
 
-    data["order_status"] = form.get("order_status") or "Pending"
+    # New orders always start in Pending so they cannot bypass the order lifecycle.
+    data["order_status"] = "Pending"
     if data["order_status"] not in ORDER_STATUSES:
         form_errors["order_status"] = "Select a valid status."
 
@@ -390,6 +396,18 @@ def update_order_status(order_id: int):
                             f"changed to {new_status}."
                         )
                         category = "danger"
+                    elif new_status == "Shipped":
+                        cur.execute("SELECT COUNT(*) AS n FROM order_items WHERE order_id = %s", (order_id,))
+                        has_items = cur.fetchone()["n"] > 0
+                        cur.execute("SELECT COUNT(*) AS n FROM shipments WHERE order_id = %s", (order_id,))
+                        has_shipment = cur.fetchone()["n"] > 0
+                        if not has_items or not has_shipment:
+                            message = "An order must have at least one item and a shipment record before being marked Shipped."
+                            category = "danger"
+                        else:
+                            _set_status(cur, order_id, new_status)
+                            message = f"Order {order['invoice_no']} status updated from {current_status} to {new_status}."
+                            category = "success"
                     else:
                         _set_status(cur, order_id, new_status)
                         message = f"Order {order['invoice_no']} changed from {current_status} to {new_status}."

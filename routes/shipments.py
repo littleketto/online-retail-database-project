@@ -157,9 +157,23 @@ def is_tracking_number_taken(tracking_number: str, exclude_id: int = None) -> bo
     return fetch_one(TRACKING_NUMBER_TAKEN_SQL, (tracking_number, exclude_id, exclude_id)) is not None
 
 
-def list_order_options() -> list:
-    """Return orders for the shipment dispatch dropdown."""
-    return fetch_all(LIST_ORDER_OPTIONS_SQL)
+GET_SINGLE_ORDER_OPTION_SQL = (
+    "SELECT o.order_id, o.invoice_no, o.order_status, "
+    "c.first_name, c.last_name, c.country "
+    "FROM orders o "
+    "JOIN customers c ON c.customer_id = o.customer_id "
+    "WHERE o.order_id = %s"
+)
+
+
+def list_order_options(include_order_id: int = None) -> list:
+    """Return orders for the shipment dispatch dropdown, always including include_order_id if given."""
+    options = fetch_all(LIST_ORDER_OPTIONS_SQL)
+    if include_order_id is not None and not any(o["order_id"] == include_order_id for o in options):
+        current_order = fetch_one(GET_SINGLE_ORDER_OPTION_SQL, (include_order_id,))
+        if current_order is not None:
+            options.insert(0, current_order)
+    return options
 
 
 class ShipmentRuleError(Exception):
@@ -216,10 +230,29 @@ def save_shipment(data: dict, shipment_id: int = None) -> int:
             cur.execute(UPDATE_SHIPMENT_SQL, {**data, "shipment_id": shipment_id})
 
         current_status = locked[data["order_id"]]["order_status"]
-        new_status = ORDER_STATUS_BY_SHIPMENT.get(data["shipment_status"])
-        # A delivered order never goes back to Shipped.
-        if new_status and current_status not in (new_status, "Delivered"):
-            cur.execute(UPDATE_ORDER_STATUS_SQL, (new_status, data["order_id"]))
+        if data["shipment_status"] == "Returned":
+            # Returned shipment: refund completed payments and restock/cancel the order if not already cancelled.
+            cur.execute(
+                "UPDATE payments SET payment_status = 'Refunded' "
+                "WHERE order_id = %s AND payment_status = 'Completed'",
+                (data["order_id"],),
+            )
+            if current_status != "Cancelled":
+                cur.execute(
+                    "SELECT product_id, quantity FROM order_items WHERE order_id = %s ORDER BY product_id",
+                    (data["order_id"],),
+                )
+                for row in cur.fetchall():
+                    cur.execute(
+                        "UPDATE products SET stock_quantity = stock_quantity + %s WHERE product_id = %s",
+                        (row["quantity"], row["product_id"]),
+                    )
+                cur.execute(UPDATE_ORDER_STATUS_SQL, ("Cancelled", data["order_id"]))
+        else:
+            new_status = ORDER_STATUS_BY_SHIPMENT.get(data["shipment_status"])
+            # A delivered order never goes back to Shipped.
+            if new_status and current_status not in (new_status, "Delivered"):
+                cur.execute(UPDATE_ORDER_STATUS_SQL, (new_status, data["order_id"]))
     return shipment_id
 
 
@@ -389,7 +422,7 @@ def edit_shipment(shipment_id: int):
     if existing is None:
         abort(404)
 
-    orders = list_order_options()
+    orders = list_order_options(include_order_id=existing["order_id"])
     default_date = date.today().isoformat()
 
     if request.method == "POST":

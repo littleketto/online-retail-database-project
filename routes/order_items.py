@@ -342,7 +342,16 @@ def order_detail_items(order_id: int):
     )
 
 
-LOCKED_ORDER_STATUSES = ("Delivered", "Cancelled")
+LOCKED_ORDER_STATUSES = ("Shipped", "Delivered", "Cancelled")
+
+ORDER_ACTIVE_PAYMENTS_SQL = (
+    "SELECT COALESCE(SUM(amount), 0) AS paid "
+    "FROM payments WHERE order_id = %s AND payment_status IN ('Completed', 'Pending')"
+)
+
+
+class PaymentCoverageError(Exception):
+    """Raised when reducing/removing an item would drop the order total below active payments."""
 
 
 def _locked_order_redirect(order: dict, restriction: str):
@@ -460,6 +469,13 @@ def edit_order_item(item_id: int):
                     line_total = cur.fetchone()["line_total"]
                     cur.execute(GET_ORDER_TOTAL_SQL, (order["order_id"],))
                     new_total = cur.fetchone()["total_amount"]
+                    cur.execute(ORDER_ACTIVE_PAYMENTS_SQL, (order["order_id"],))
+                    active_paid = cur.fetchone()["paid"]
+                    if new_total < active_paid:
+                        raise PaymentCoverageError(
+                            f"New order total (£{new_total:,.2f}) cannot be less than "
+                            f"active payments (£{active_paid:,.2f})."
+                        )
                 flash(
                     f"Line item #{item_id} updated (line total: £{line_total:,.2f}, "
                     f"order total auto-synced to £{new_total:,.2f}).",
@@ -468,6 +484,8 @@ def edit_order_item(item_id: int):
                 return redirect(
                     url_for("order_items.order_detail_items", order_id=order["order_id"])
                 )
+            except PaymentCoverageError as exc:
+                form_errors["quantity"] = str(exc)
             except InsufficientStockError as exc:
                 form_errors["quantity"] = str(exc)
             except DataError:
@@ -516,6 +534,16 @@ def delete_order_item(item_id: int):
             restored = cur.fetchone()
             cur.execute(GET_ORDER_TOTAL_SQL, (order["order_id"],))
             new_total = cur.fetchone()["total_amount"]
+            cur.execute(ORDER_ACTIVE_PAYMENTS_SQL, (order["order_id"],))
+            active_paid = cur.fetchone()["paid"]
+            if new_total < active_paid:
+                raise PaymentCoverageError(
+                    f"Removing this item would drop order total (£{new_total:,.2f}) below "
+                    f"active payments (£{active_paid:,.2f})."
+                )
+    except PaymentCoverageError as exc:
+        flash(str(exc), "danger")
+        return redirect(url_for("order_items.order_detail_items", order_id=order["order_id"]))
     except DataError:
         # Only reachable after the order was read: returning the stock overflowed its column.
         flash(OVERFLOW_MESSAGE, "danger")
