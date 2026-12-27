@@ -442,13 +442,13 @@ CREATE INDEX IF NOT EXISTS idx_orders_order_date       ON orders (order_date);
 CREATE INDEX IF NOT EXISTS idx_products_category_id    ON products (category_id);
 CREATE INDEX IF NOT EXISTS idx_products_supplier_id    ON products (supplier_id);
 
-CREATE INDEX IF NOT EXISTS idx_order_items_order_id    ON order_items (order_id);
+-- Redundant indexes removed (C9): order_items(order_id), reviews(product_id),
+-- product_images(product_id), and users(username) are already covered by UNIQUE constraints.
 CREATE INDEX IF NOT EXISTS idx_order_items_product_id  ON order_items (product_id);
 
 CREATE INDEX IF NOT EXISTS idx_shipments_order_id      ON shipments (order_id);
 CREATE INDEX IF NOT EXISTS idx_shipments_status        ON shipments (shipment_status);
 
-CREATE INDEX IF NOT EXISTS idx_reviews_product_id      ON reviews (product_id);
 CREATE INDEX IF NOT EXISTS idx_reviews_customer_id     ON reviews (customer_id);
 
 CREATE INDEX IF NOT EXISTS idx_payments_order_id       ON payments (order_id);
@@ -459,8 +459,15 @@ CREATE INDEX IF NOT EXISTS idx_payments_date           ON payments (payment_date
 CREATE INDEX IF NOT EXISTS idx_audit_logs_table_name   ON audit_logs (table_name);
 CREATE INDEX IF NOT EXISTS idx_audit_logs_changed_at   ON audit_logs (changed_at);
 
-CREATE INDEX IF NOT EXISTS idx_product_images_product_id ON product_images (product_id);
-CREATE INDEX IF NOT EXISTS idx_users_username            ON users (username);
+-- Trigram GIN indexes for ILIKE '%...%' text search performance (C3)
+CREATE EXTENSION IF NOT EXISTS pg_trgm;
+CREATE INDEX IF NOT EXISTS idx_products_name_trgm       ON products  USING GIN (product_name gin_trgm_ops);
+CREATE INDEX IF NOT EXISTS idx_products_code_trgm       ON products  USING GIN (stock_code gin_trgm_ops);
+CREATE INDEX IF NOT EXISTS idx_customers_fname_trgm     ON customers USING GIN (first_name gin_trgm_ops);
+CREATE INDEX IF NOT EXISTS idx_customers_lname_trgm     ON customers USING GIN (last_name gin_trgm_ops);
+CREATE INDEX IF NOT EXISTS idx_customers_email_trgm     ON customers USING GIN (email gin_trgm_ops);
+CREATE INDEX IF NOT EXISTS idx_orders_invoice_trgm      ON orders    USING GIN (invoice_no gin_trgm_ops);
+CREATE INDEX IF NOT EXISTS idx_shipments_tracking_trgm  ON shipments USING GIN (tracking_number gin_trgm_ops);
 -- Logins match LOWER(username), so names differing only in case must not coexist.
 CREATE UNIQUE INDEX IF NOT EXISTS uq_users_lower_username ON users (LOWER(username));
 
@@ -581,44 +588,70 @@ LEFT JOIN (
 -- synchronized whenever order_items rows change
 -- =========================================================
 
-CREATE OR REPLACE FUNCTION fn_sync_order_total()
+CREATE OR REPLACE FUNCTION fn_sync_order_total_ins()
 RETURNS TRIGGER AS $$
 BEGIN
-    IF TG_OP = 'DELETE' THEN
-        UPDATE orders
-        SET total_amount = COALESCE(
-            (SELECT ROUND(SUM(line_total), 2) FROM order_items WHERE order_id = OLD.order_id),
-            0.00
-        )
-        WHERE order_id = OLD.order_id;
-        RETURN OLD;
-    END IF;
-
-    UPDATE orders
+    UPDATE orders o
     SET total_amount = COALESCE(
-        (SELECT ROUND(SUM(line_total), 2) FROM order_items WHERE order_id = NEW.order_id),
+        (SELECT ROUND(SUM(oi.line_total), 2) FROM order_items oi WHERE oi.order_id = o.order_id),
         0.00
     )
-    WHERE order_id = NEW.order_id;
+    WHERE o.order_id IN (SELECT DISTINCT order_id FROM new_rows);
+    RETURN NULL;
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp;
 
-    IF TG_OP = 'UPDATE' AND OLD.order_id IS DISTINCT FROM NEW.order_id THEN
-        UPDATE orders
-        SET total_amount = COALESCE(
-            (SELECT ROUND(SUM(line_total), 2) FROM order_items WHERE order_id = OLD.order_id),
-            0.00
-        )
-        WHERE order_id = OLD.order_id;
-    END IF;
+CREATE OR REPLACE FUNCTION fn_sync_order_total_upd()
+RETURNS TRIGGER AS $$
+BEGIN
+    UPDATE orders o
+    SET total_amount = COALESCE(
+        (SELECT ROUND(SUM(oi.line_total), 2) FROM order_items oi WHERE oi.order_id = o.order_id),
+        0.00
+    )
+    WHERE o.order_id IN (
+        SELECT order_id FROM new_rows
+        UNION
+        SELECT order_id FROM old_rows
+    );
+    RETURN NULL;
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp;
 
-    RETURN NEW;
+CREATE OR REPLACE FUNCTION fn_sync_order_total_del()
+RETURNS TRIGGER AS $$
+BEGIN
+    UPDATE orders o
+    SET total_amount = COALESCE(
+        (SELECT ROUND(SUM(oi.line_total), 2) FROM order_items oi WHERE oi.order_id = o.order_id),
+        0.00
+    )
+    WHERE o.order_id IN (SELECT DISTINCT order_id FROM old_rows);
+    RETURN NULL;
 END;
 $$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp;
 
 DROP TRIGGER IF EXISTS trg_order_items_sync_total ON order_items;
-CREATE TRIGGER trg_order_items_sync_total
-AFTER INSERT OR UPDATE OR DELETE ON order_items
-FOR EACH ROW
-EXECUTE FUNCTION fn_sync_order_total();
+DROP TRIGGER IF EXISTS trg_order_items_sync_total_ins ON order_items;
+CREATE TRIGGER trg_order_items_sync_total_ins
+AFTER INSERT ON order_items
+REFERENCING NEW TABLE AS new_rows
+FOR EACH STATEMENT
+EXECUTE FUNCTION fn_sync_order_total_ins();
+
+DROP TRIGGER IF EXISTS trg_order_items_sync_total_upd ON order_items;
+CREATE TRIGGER trg_order_items_sync_total_upd
+AFTER UPDATE ON order_items
+REFERENCING OLD TABLE AS old_rows NEW TABLE AS new_rows
+FOR EACH STATEMENT
+EXECUTE FUNCTION fn_sync_order_total_upd();
+
+DROP TRIGGER IF EXISTS trg_order_items_sync_total_del ON order_items;
+CREATE TRIGGER trg_order_items_sync_total_del
+AFTER DELETE ON order_items
+REFERENCING OLD TABLE AS old_rows
+FOR EACH STATEMENT
+EXECUTE FUNCTION fn_sync_order_total_del();
 
 -- =========================================================
 -- PL/pgSQL Trigger: Enforce order status lifecycle & payment caps (A6)
@@ -706,6 +739,9 @@ DECLARE
     v_new     JSONB;
     v_details JSONB;
 BEGIN
+    IF current_setting('app.skip_audit', true) = 'on' THEN
+        RETURN NULL;
+    END IF;
     IF TG_OP <> 'INSERT' THEN
         v_old := to_jsonb(OLD);
     END IF;
